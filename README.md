@@ -284,10 +284,12 @@ that needed an answer in order to build would fail there, as it should.
   do build, which the `goal-lies` workflow shows. And it can leave out an answer that no longer
   builds, which no report can show. So a goal check is not proof that every answer in a goal
   still builds; only judging an answer again is.
-- A goal check has been run on goals without dependencies only: the goal template, four goals of
-  29 to 49 problems, and three copies of the template that were broken on purpose. For a goal that
-  needs Mathlib, every challenge's export is large, and ninety minutes may not be enough for
-  several hundred.
+- A goal check takes time in proportion to the goal, and the challenges are given ninety minutes.
+  Without dependencies a run made about one challenge a second: 107 in 93 seconds, for a goal of
+  49 problems. On a test goal whose statements import all of Mathlib it took about eleven seconds
+  a challenge, with exports of 1 to 68 MB: ten challenges in 112 seconds, after a minute to fetch
+  Mathlib's build cache. So ninety minutes cover about 450 challenges on such a goal, where a
+  settle problem counts twice and a cut once. A larger goal fails with `challenges_out_of_time`.
 - An accepted finding means the statement was proved as stated. Whether a statement says what its
   source says is not something a machine can judge.
 - The judge rests on Lean's logic and on at least one of its checkers being correct. Two of the

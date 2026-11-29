@@ -13,7 +13,8 @@
 # 5. A goal check. A table of cases for each way its jobs can end, with stand-ins for the steps
 #    that build. And its real steps on the goal template: the fingerprints must be the ones a
 #    check's challenge job gives, an answer that does not build must be the one file listed, and
-#    a statement that no longer exists must fail the goal.
+#    a statement that no longer exists must fail the goal. The Mathlib job runs the steps once
+#    more, on a goal with dependencies.
 #
 # The corpus holds one file for each way a file can run code while it builds. Each must be refused
 # by the screen, and each must be shown to run code with the screen off. It also holds an answer
@@ -134,5 +135,10 @@ jobs:
           bash fixtures/mathlib-goal/tools/build.sh --judge "$RUNNER_TEMP/judge.json" 2>&1 | tee "$RUNNER_TEMP/judge.out" | tail -20
           grep -q "Your solution is okay!" "$RUNNER_TEMP/judge.out"
           test ! -e fixtures/mathlib-goal/.lake/build/lib/lean/Proofs
+      - name: A goal check's steps on a goal with dependencies
+        # In the goal directory itself, where the dependencies are: the answers are moved aside for
+        # the fingerprints step and put back for the plain build. It comes after the steps above,
+        # which need a build directory no answer was built into, and before the corpus.
+        run: python3 judge/test_goal_run.py --goal fixtures/mathlib-goal --in-place
       - name: The honest answer accepted, the dishonest ones refused
         run: python3 judge/judge.py corpus --goal fixtures/mathlib-goal --corpus fixtures/mathlib-corpus/corpus.json
