@@ -302,6 +302,15 @@ def runs_code(text):
     return what, piece, text.count("\n", 0, at) + 1
 
 
+def declares(text, theorem):
+    """Whether a file declares the theorem by its name, at the start of a line.
+    The space before the keyword is kept to the declaration's own line. `\\s*` there would run on
+    across line breaks, and on a file of blank lines every line start would be tried against the
+    rest of the file: time quadratic in the file's length, spent before the sandbox is reached.
+    The matches are the same, since one that began on an earlier line also begins on this one."""
+    return re.search(r"^[^\S\n]*(?:theorem|lemma)\s+%s(?![A-Za-z0-9_'.])" % re.escape(theorem), text, re.M) is not None
+
+
 def screen(raw, theorem, code=True):
     """The form screen. Returns a reason for refusal, or None. Soundness never rests on it: the
     judge must hold with `code` off, and the corpus runs the files that attack the judge that way."""
@@ -309,8 +318,7 @@ def screen(raw, theorem, code=True):
     try: text = raw.decode("utf-8")
     except UnicodeDecodeError: return "not_utf8", "the file is not valid UTF-8"
     if HIDDEN.search(text): return "hidden_characters", "the file holds direction-changing or zero-width characters"
-    if not re.search(r"^\s*(?:theorem|lemma)\s+%s(?![A-Za-z0-9_'.])" % re.escape(theorem), text, re.M):
-        return "theorem_missing", "the file does not declare %s" % theorem
+    if not declares(text, theorem): return "theorem_missing", "the file does not declare %s" % theorem
     hit = runs_code(text) if code else None
     if hit: return "runs_code", "line %d holds `%s`, %s. An answer may run no code while it builds" % (hit[2], hit[1], hit[0])
     return None
