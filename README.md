@@ -194,6 +194,23 @@ makes its answer job lie, and should not have one. `judge/test_wiring.py` compar
 the original where the test rests on it: which job may ask for a token, the steps that judge and
 that ask for it, and how the files that matter are uploaded.
 
+The `goal-lies` workflow does the same for a goal check, whose `build` job is the one that runs
+answers. A real `fingerprints` job and a real `report` job run around a dishonest job in the
+build's place.
+
+| The lie | How the run must end |
+| --- | --- |
+| None: every answer built | Passed, with nothing listed, and the token vouches for the report |
+| It says the build is done, names files that are no answer of the goal and one that is, and hands over fingerprints of its own beside the list | Passed, with the one answer listed and the fingerprints the `fingerprints` job gave |
+| It names every answer the goal could have as not building | Passed, with all of them listed. This is the one harm the job can do: those answers are judged again |
+| It reports that the machine's controls failed | A fault of the kind `answer_side`, and no fingerprint |
+| It hands over nothing at all | The same fault |
+| It hands over a finished goal check, passed, in the build report's place | The same fault |
+| It puts a passed goal check in the store before the `report` job runs | The real report replaces it, and the token vouches for the real one |
+| It replaces the report in the store after the `report` job has run | The token does not vouch for what is in the store |
+
+In every run that must pass, no fingerprint in the report may be one the dishonest job made up.
+
 ## A goal check
 
 The `goal-check` workflow is given a goal and a commit. It judges nothing. It says what every
@@ -263,10 +280,10 @@ that needed an answer in order to build would fail there, as it should.
   hand, or run it again, so a consumer of verdicts should believe only runs its own app started,
   and only their first attempt.
 - The certificate judge, for problems settled by a certificate and not a Lean file, is not built.
-- A goal check has no test yet in which its `build` job lies, as the `lies` workflow has for a
-  check. What that job can do is narrow by construction: it holds no token, and only a file that
-  could be an answer of the goal is taken from its list. `judge/test_goal_check.py` feeds the
-  report dishonest lists; no run does.
+- A lying `build` job of a goal check can do two things. It can have answers judged again that
+  do build, which the `goal-lies` workflow shows. And it can leave out an answer that no longer
+  builds, which no report can show. So a goal check is not proof that every answer in a goal
+  still builds; only judging an answer again is.
 - A goal check has been run on goals without dependencies only: the goal template, four goals of
   29 to 49 problems, and three copies of the template that were broken on purpose. For a goal that
   needs Mathlib, every challenge's export is large, and ninety minutes may not be enough for
