@@ -77,7 +77,7 @@ def stand_in(controls=(True, True), fail=(), slow=0.0, oom=()):
     def make(goal_, ident, kind, out, seconds=1500):
         if slow: G.time.sleep(slow)
         assert (ident, kind) not in fail, "the challenge does not build (exit 1): stand-in"
-        return {"fingerprint": H(ident, kind), "seconds": 0.0}
+        return {"fingerprint": H(ident, kind), "seconds": 0.0, "export_bytes": 1000}
     def build(cmd, goal_, timeout, stdout_to=None, watch=None):
         if cmd[-1] in oom: count["oom"] += 1
         return (1 if cmd[-1] in fail else 0), "", "", 0.0
@@ -115,6 +115,13 @@ held = goal(extra=[("Proofs/a.lean", "theorem G.a : True := trivial\n")]); stand
 said((F["state"], F["reason_code"]) == ("fault", "answers_present") and none(F), "fingerprints: a goal that still holds an answer is not touched", "%s %s" % (F["state"], F["reason_code"]))
 stand_in(); F = quiet(G.fingerprints, goal(toolchain="leanprover/lean4:v4.35.0\n"), 600)
 said((F["state"], F["reason_code"]) == ("failed", "lean_release_not_allowed"), "fingerprints: a goal the precheck refuses has failed", "%s %s" % (F["state"], F["reason_code"]))
+# A mistake of the checker's own must stop the step, which the report reads as a fault. Counted as
+# a challenge that does not build, it would blame the goal: a stand-in that leaves a field out did
+# exactly that once.
+stand_in(); judge.make_challenge = lambda *a, **kw: {"fingerprint": "0" * 64, "seconds": 0.0}
+try: F = quiet(G.fingerprints, bare, 600); stopped = False
+except KeyError: stopped = True
+said(stopped, "fingerprints: a mistake of the checker's own stops the step, and is not the goal's", "it raised" if stopped else "%s %s" % (F["state"], F["reason_code"]))
 
 full = goal(extra=[("Proofs/a.lean", "x"), ("Proofs/b_neg.lean", "x"), ("Cuts/c.lean", "x"), ("Proofs/README.md", "x"), ("Proofs/Odd Name.lean", "x"), ("Proofs/sub/deep.lean", "x")])
 stand_in(); B = quiet(G.plain_build, full, 60, 600)
