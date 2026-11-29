@@ -125,7 +125,7 @@ def fingerprints(goal, total):
         try:
             p = judge.make_challenge(goal, ident, kind, work, seconds=max(1, min(1500, int(left))))
             F[where][ident] = p["fingerprint"]
-            print("challenge %-40s %-10s %s  %.1fs" % (ident, kind, p["fingerprint"][:16], p["seconds"]), flush=True)
+            print("challenge %-40s %-10s %s  %6.1fs  export %d bytes" % (ident, kind, p["fingerprint"][:16], p["seconds"], p["export_bytes"]), flush=True)
         except judge.GOAL_ERRORS as e:
             F["failed_challenges"].append({"id": ident, "kind": kind, "message": str(e)[:300]})
             print("challenge %-40s %-10s DOES NOT BUILD: %s" % (ident, kind, str(e)[:200]), flush=True)
