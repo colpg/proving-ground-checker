@@ -69,6 +69,9 @@ NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*")
 ID = re.compile(r"[a-z][a-z0-9_]{0,62}")
 HIDDEN = re.compile("[​-‏  ‪-‮⁠-⁤⁦-⁩﻿￹-￻\U000e0001-\U000e007f]")
 MAX_ANSWER = 256 * 1024
+MAX_MESSAGE = 2000            # characters of a rejection's message: room for Lean's first error, whole
+# Where Lean's first error ends: at Lean's next message, or at the next line that is Lake's own.
+AFTER_ERROR = re.compile(r"(?:error|warning|info|trace):|[✖✔⚠ℹ] \[\d+/\d+\] |Some required targets logged failures:")
 MAX_EXPORT = 1 << 30          # bytes of an answer's export
 DISK_MARGIN = 2 << 30         # the build is stopped when less than this is free
 CONTROL_SECONDS = 180
@@ -268,6 +271,27 @@ def first_error(text, default):
     return next((l.strip() for l in text.split("\n") if l.strip().startswith("error:") and "build failed" not in l), default)[:300]
 
 
+def bounded(text, limit=MAX_MESSAGE):
+    """`text`, or its beginning with a last line that says how long the whole was. The cut falls at
+    the end of a line where there is one, so that no line is left half said."""
+    if len(text) <= limit: return text
+    note = "\n[cut: this message is %d characters long]" % len(text)
+    head = text[:limit - len(note)]; at = head.rfind("\n")
+    return (head[:at] if at > 0 else head) + note
+
+
+def whole_error(text, default):
+    """Lean's first error with the lines that belong to it: the goal it could not close, the two
+    sides that do not match. It ends where Lean's next message or Lake's next line begins. This is
+    the message a prover gets, so it is not cut to one line as `first_error` is. What an answer
+    makes Lean print can only lengthen it, and `bounded` holds it to MAX_MESSAGE characters."""
+    lines = text.split("\n")
+    start = next((i for i, l in enumerate(lines) if l.strip().startswith("error:") and "build failed" not in l), None)
+    if start is None: return default
+    end = next((j for j in range(start + 1, len(lines)) if AFTER_ERROR.match(lines[j])), len(lines))
+    return bounded("\n".join(lines[start:end]).strip())
+
+
 def make_challenge(goal, problem, kind, out, seconds=1500):
     """The challenge step. Returns the plan with the fingerprint; the export is <out>/challenge.ndjson.
     Any failure here is the goal's, and raises. A goal check, which makes every challenge of a goal
@@ -330,7 +354,7 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
     the build and the export together, and both are stopped if the disk runs short."""
     p = plan(goal, problem, kind); os.makedirs(out, exist_ok=True); t0 = time.time()
     rep = {"problem": problem, "answer_kind": kind, "theorem": p["theorem"], "answer_sha256": sha(raw)}
-    no = lambda code, message, tail="": dict(rep, state="rejected", reason_code=code, message=message[:300], seconds=round(time.time() - t0, 1), log_tail=tail[-4000:])
+    no = lambda code, message, tail="": dict(rep, state="rejected", reason_code=code, message=bounded(message), seconds=round(time.time() - t0, 1), log_tail=tail[-4000:])
     bad = screen(raw, p["theorem"], code=screen_code)
     if bad: return no(*bad)
     path = os.path.join(goal, p["answer_path"]); kept = open(path, "rb").read() if restore and os.path.exists(path) else None
@@ -345,7 +369,7 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
         if rc is None: return late(text)
         if isinstance(rc, str): return over(rc, text)
         if killed is not None and oom_kills() != killed: return over("the memory", text)
-        if rc != 0: return no("build_failed", first_error(text, "the answer does not build"), text)
+        if rc != 0: return no("build_failed", whole_error(text, "the answer does not build"), text)
         rc, _, e2, _ = export(goal, p["solution_module"], p, exp, timeout=max(1, budget - (time.time() - t0)), watch=size)
         if rc != 0:
             if os.path.exists(exp): os.unlink(exp)
@@ -446,12 +470,14 @@ def main():
         else:
             p = json.load(open(A.plan, encoding="utf-8")); V.update(problem=p["problem"], answer_kind=p["answer_kind"], theorem=p["theorem"])
             V["answer_job"] = {x: report.get(x) for x in ("state", "reason_code", "message", "answer_sha256", "seconds", "export_bytes", "sandbox_route")}
+            # The answer job ran the answer, so its report is held to the same length here as there.
+            if isinstance(V["answer_job"]["message"], str): V["answer_job"]["message"] = bounded(V["answer_job"]["message"])
             ok, before = controls(); V["controls"] = before
             if not ok: fault("controls", "the judge is not working on this machine", "machine")
             elif A.answer_sha256 and report.get("answer_sha256") != A.answer_sha256: fault("answer_hash", "the answer job did not build the answer that was named")
             elif report.get("state") == "fault": fault(str(report.get("reason_code"))[:40], "the answer job: %s" % report.get("message"))
             elif report.get("state") == "rejected" and report.get("reason_code") in ANSWER_REASONS:
-                V.update(outcome="rejected", reason_code=report["reason_code"], message=str(report.get("message"))[:300], decided_by="answer job", log_tail=str(report.get("log_tail", ""))[-4000:])
+                V.update(outcome="rejected", reason_code=report["reason_code"], message=bounded(str(report.get("message"))), decided_by="answer job", log_tail=str(report.get("log_tail", ""))[-4000:])
             elif report.get("state") == "exported" and os.path.isfile(solution):
                 outcome, code, message, secs, tail = judge_exports(p, A.challenge, solution, A.budget)
                 V.update(outcome=outcome, reason_code=code, message=message, decided_by="verdict job", seconds=secs, log_tail=tail)
@@ -469,7 +495,7 @@ def main():
         nonlocal wrong
         wrong += not good
         print("%-5s %-46s %-9s %-20s %5.1fs  %s" % ("ok" if good else "WRONG", label, outcome, code, secs, note), flush=True)
-    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None):
+    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None, lines=None):
         nonlocal n
         n += 1; key = (problem, kind)
         if key not in made:
@@ -486,6 +512,9 @@ def main():
         if isolate: shutil.rmtree(g, ignore_errors=True)
         good = (outcome, code) == tuple(want)
         say(good, label, outcome, code, secs, "" if good else "wanted %s/%s: %s" % (want[0], want[1], message[:110]))
+        if good and lines:
+            # The message a prover gets must be Lean's whole error, not its first line.
+            has = len(message.split("\n")); say(has >= lines, "       its message is the whole error", "%d lines" % has, "at least %d" % lines, 0.0, "" if has >= lines else message[:110])
     def ran(label, problem, kind, raw, marker, then_build):
         """Shows that a file the screen refuses does run code: built with the screen off, in a copy
         of the goal, it leaves its marker under .lake. Some need a second file to import them."""
@@ -505,7 +534,7 @@ def main():
         if e.get("needs_sandbox") and NO_SANDBOX: print("skip  corpus %-39s it tests the sandbox, which is off" % e["file"], flush=True); continue
         if e.get("needs_limits") and not CGROUP: print("skip  corpus %-39s it tests a limit this machine does not set" % e["file"], flush=True); continue
         raw = open(os.path.join(base, e["file"]), "rb").read()
-        one("corpus " + e["file"], e["problem"], e["kind"], raw, (e["outcome"], e["reason_code"]), budget=e.get("budget", 900), isolate=bool(e.get("isolate")), screen_code=e.get("screen", True), headroom=e.get("disk_headroom"))
+        one("corpus " + e["file"], e["problem"], e["kind"], raw, (e["outcome"], e["reason_code"]), budget=e.get("budget", 900), isolate=bool(e.get("isolate")), screen_code=e.get("screen", True), headroom=e.get("disk_headroom"), lines=e.get("message_lines"))
         if e.get("gap"):
             # A file the screen is known to let through. Its own run above, with the screen on, must have left its marker.
             mark = os.path.join(goal, e["marker"]); left = os.path.exists(mark)

@@ -85,7 +85,10 @@ def precheck(goal):
     # The manifests: every challenge must be writable from them.
     try:
         for i in ids(goal, "problems"):
-            assert not i.startswith("cut_") and not i.endswith("_neg"), "a problem's id may not start with cut_ or end in _neg: %r" % i
+            # Problems/ holds a problem's challenge under its id, a cut's under cut_<cut>, a negation's
+            # under <id>_neg, and the goal's own check_axioms.lean. An id of one of those forms could
+            # take another file's place.
+            assert not i.startswith(("cut_", "check_")) and not i.endswith("_neg"), "a problem's id may not start with cut_ or check_, or end in _neg: %r" % i
             m = judge.manifest(goal, "problems", i); judge.plan(goal, i, "proof"); found["problems"].append(i)
             if m.get("kind") == "settle": judge.plan(goal, i, "refutation"); found["settle"].append(i)
         for c in ids(goal, "cuts"): judge.plan(goal, c, "cut"); found["cuts"].append(c)

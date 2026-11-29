@@ -102,6 +102,13 @@ Reasons for a rejection:
 A reason from the `answer` job comes from a machine that ran the answer. It is believed because
 it can only be a rejection.
 
+Beside the reason, `verdict.json` carries a `message` in words. For `build_failed` it is Lean's
+first error with the lines that belong to it: the goal it could not close, or the two sides that
+do not match. It holds up to 2,000 characters. A longer error is cut at the end of a line, and its
+last line then says how long the whole was. `log_tail` holds the last 4,000 characters of the
+build's output. Nothing is decided from either: they are there so that whoever wrote the answer
+can see why it was refused.
+
 `checkers_disagree` is still a rejection, and it deserves a person's attention: either the answer
 leans on a fault in one checker, or a checker failed on a sound proof. It cannot be produced on
 demand, so its reading is tested on the judge's own wording only.

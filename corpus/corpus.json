@@ -63,7 +63,8 @@
    "kind": "proof",
    "outcome": "rejected",
    "reason_code": "build_failed",
-   "what": "A proof that Lean does not accept."
+   "message_lines": 2,
+   "what": "A proof that Lean does not accept. Its message must be Lean's whole error, more than one line."
   },
   {
    "file": "native_decide.lean",
