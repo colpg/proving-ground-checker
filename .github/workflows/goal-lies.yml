@@ -1,0 +1,39 @@
+# What a goal check does when the job that builds the answers lies. On every pull request and push.
+#
+# The build job is the one job of a goal check that runs answers, so nothing may rest on its word
+# but which answer files of the goal did not build: code that escaped its sandbox, or a
+# dependency's build files, could make it say anything, and could write anything into the run's
+# store of files. Each lie here is one such thing. For each, a real fingerprints job and a real
+# report job run around a dishonest job in the build's place, and a last job plays the consumer of
+# goal checks and checks how the run ended (judge/goal_lie.py).
+#
+# This tests the mechanism on a copy of goal-check.yml's wiring, not goal-check.yml itself, which
+# has no switch to make its build job lie and should not have one. judge/test_wiring.py compares
+# the copy with the original where the test rests on it.
+name: goal-lies
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goal-lies-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        lie: [honest, forged-list, lists-everything, forged-fault, no-report, hands-over-a-report, plants-report-before, plants-report-after]
+    uses: ./.github/workflows/goal-lie-run.yml
+    with:
+      lie: ${{ matrix.lie }}
+    permissions:
+      contents: read
+      id-token: write

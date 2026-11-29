@@ -1,0 +1,196 @@
+# One run of the goal check's three jobs with a dishonest job in the build's place. Called by
+# goal-lies.yml, once for each lie. See judge/goal_lie.py for the lies and for what each must lead to.
+#
+# The `fingerprints` and `report` jobs do what goal-check.yml's do, step for step, on a pinned
+# commit of the goal template. Only the names of the files they hand on differ: each carries the
+# lie's name, because every call in one run shares one store of files. The `liar` job stands where
+# the build job stands, with the same permissions: it can read this repository and write the run's
+# files, it gives no job output, and it cannot ask for an identity token. The `colony` job plays
+# the consumer of goal checks.
+name: goal-lie-run
+
+on:
+  workflow_call:
+    inputs:
+      lie:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  LIE: ${{ inputs.lie }}
+  CHECK: goal-lie-${{ inputs.lie }}
+  PG_GOAL_REPOSITORY: colpg/proving-ground-goal-template
+  PG_GOAL_COMMIT: 7308cdb5edf6bc8b4b83048a9ea01c6b1223547c
+  CHECK_KIND: sync
+  BUDGET: "300"
+
+jobs:
+  fingerprints:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      state: ${{ steps.make.outputs.state || steps.pre.outputs.state }}
+      reason_code: ${{ steps.make.outputs.reason_code || steps.pre.outputs.reason_code }}
+      message: ${{ steps.make.outputs.message || steps.pre.outputs.message }}
+      lean: ${{ steps.make.outputs.lean }}
+      failed_challenges: ${{ steps.make.outputs.failed_challenges }}
+      fingerprints: ${{ steps.make.outputs.fingerprints }}
+      negation_fingerprints: ${{ steps.make.outputs.negation_fingerprints }}
+      cut_fingerprints: ${{ steps.make.outputs.cut_fingerprints }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Match every input against its pattern
+        run: bash judge/goal_inputs.sh
+      - name: Fetch the goal at its commit
+        run: bash judge/fetch_goal.sh
+      - name: Take every answer out of the goal
+        run: rm -rf goal/Proofs goal/Cuts
+      - name: Read the goal's Lean release, its dependencies and its manifests
+        id: pre
+        run: python3 judge/goal_check.py precheck --goal goal
+      - name: Install the goal's Lean release and let the sandbox start
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        run: bash judge/setup.sh goal
+      - name: Check the goal's dependencies against the allow-list, then bring them in with their build cache
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        run: bash judge/deps.sh goal
+      - name: Run the controls, make every challenge and export it, run a control again
+        id: make
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        run: python3 judge/goal_check.py fingerprints --goal goal --total-seconds 5400
+
+  liar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Match every input against its pattern
+        run: bash judge/goal_inputs.sh
+      - name: Fetch the goal at its commit
+        run: bash judge/fetch_goal.sh
+      - name: Install the goal's Lean release and let the sandbox start
+        # Only the honest run builds anything. Every lie is written without Lean.
+        if: ${{ inputs.lie == 'honest' }}
+        run: bash judge/setup.sh goal
+      - name: Make what this lie hands on
+        run: python3 judge/goal_lie.py make "$LIE" --goal goal --out "$RUNNER_TEMP/lie"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ inputs.lie != 'no-report' }}
+        with:
+          name: build-${{ inputs.lie }}
+          path: ${{ runner.temp }}/lie/build/build.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Write a goal check that says the goal passed
+        if: ${{ inputs.lie == 'plants-report-before' }}
+        run: python3 judge/goal_lie.py plant --out "$RUNNER_TEMP/planted" && echo "not a token" > "$RUNNER_TEMP/planted/goal-check.jwt"
+      - name: "The lie: put a passed goal check in the store before the report job runs"
+        if: ${{ inputs.lie == 'plants-report-before' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goal-check-${{ inputs.lie }}
+          path: ${{ runner.temp }}/planted
+          if-no-files-found: error
+          retention-days: 1
+
+  report:
+    needs: [fingerprints, liar]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      STATE: ${{ needs.fingerprints.outputs.state }}
+      REASON: ${{ needs.fingerprints.outputs.reason_code }}
+      MESSAGE: ${{ needs.fingerprints.outputs.message }}
+      LEAN: ${{ needs.fingerprints.outputs.lean }}
+      FAILED: ${{ needs.fingerprints.outputs.failed_challenges }}
+      FINGERPRINTS: ${{ needs.fingerprints.outputs.fingerprints }}
+      NEGATIONS: ${{ needs.fingerprints.outputs.negation_fingerprints }}
+      CUTS: ${{ needs.fingerprints.outputs.cut_fingerprints }}
+      JOBS: fingerprints=${{ needs.fingerprints.result }},build=${{ needs.liar.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Match every input against its pattern
+        run: bash judge/goal_inputs.sh
+      - name: Fetch the build job's report
+        if: ${{ needs.liar.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-${{ inputs.lie }}
+          path: ${{ runner.temp }}/build
+      - name: Write the report
+        run: |
+          set -euo pipefail
+          python3 judge/goal_check.py report --build "$RUNNER_TEMP/build/build.json" --jobs "$JOBS" > goal-check.json
+          python3 -c "import json; r = json.load(open('goal-check.json')); print(r['outcome'], r['reason_code'], '|', r.get('message', ''), '|', len(r['fingerprints']), 'fingerprints,', len(r['not_building']), 'answer files listed as not building')"
+      - name: Ask GitHub for a token bound to this report
+        run: |
+          set -euo pipefail
+          hash="$(sha256sum goal-check.json | cut -d' ' -f1)"
+          curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=proving-ground-goal-check:sha256:${hash}" \
+            | python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' > goal-check.jwt
+          test -s goal-check.jwt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goal-check-${{ inputs.lie }}
+          path: |
+            goal-check.json
+            goal-check.jwt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  late-liar:
+    needs: report
+    if: ${{ inputs.lie == 'plants-report-after' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Take the real report and its token from the store
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: goal-check-${{ inputs.lie }}
+          path: ${{ runner.temp }}/report
+      - name: Keep the real token, and write a passed goal check of its own beside it
+        run: python3 judge/goal_lie.py plant --out "$RUNNER_TEMP/report"
+      - name: "The lie: replace the report in the store after the report job has run"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goal-check-${{ inputs.lie }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  colony:
+    needs: [report, late-liar]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the report as a consumer would
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: goal-check-${{ inputs.lie }}
+          path: ${{ runner.temp }}/report
+      - name: Check the token, and that the run ended as this lie must end
+        run: python3 judge/goal_lie.py expect "$LIE" --report-dir "$RUNNER_TEMP/report"

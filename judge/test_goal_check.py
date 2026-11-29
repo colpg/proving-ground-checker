@@ -9,7 +9,7 @@ import contextlib, io, json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import goal_check as G, judge  # noqa: E402
+import goal_check as G, goal_lie as L, judge  # noqa: E402
 
 tmp = tempfile.mkdtemp(); wrong = 0; n = 0
 
@@ -203,6 +203,32 @@ said(R["cut_fingerprints"] == CUTS and R["judge"] == {"lean": "Lean (version 4.3
 for label, change in [("a fault kind beside `passed`", dict(fault_kind="machine")), ("a fault with no kind", dict(outcome="fault")), ("`passed` with no fingerprints", dict(fingerprints={})),
                       ("a file that is no answer file", dict(not_building=["Proofs/../x.lean"])), ("another kind of report", dict(kind="proving-ground.verdict.v2"))]:
     said(bool(contract(dict(G.report(ENV, BOTH, done()), **change))), "contract: it is not satisfied by " + label, "")
+
+# ---- the lies of the goal-lies workflow, without a run ----
+# What each lie's build job hands on must lead the report where goal_lie.py says the run must end,
+# and a report that believed the lie must be found wrong by the check the workflow's last job makes.
+FOUND = {"problems": ["a", "b", "xor2_le_4"], "settle": ["b"], "cuts": ["c"]}
+LFP = dict(FP, xor2_le_4="5" * 64); LENV = env(FINGERPRINTS=json.dumps(LFP))
+for lie in sorted(L.LIES):
+    if lie in ("honest", "plants-report-after"): continue   # one builds for real, and the other's report is not the report job's
+    B = L.hands_on(lie, FOUND); R = json.loads(json.dumps(G.report(LENV, BOTH, B))); bad = L.wrong_with(lie, R, None, LENV)
+    said(not bad and not contract(R), "lies: %s ends as it must" % lie, "%s %s%s" % (R["outcome"], R["reason_code"], "; " + "; ".join(bad) if bad else ""))
+honest = json.loads(json.dumps(G.report(LENV, BOTH, done())))
+said(L.wrong_with("honest", honest, None, LENV) == [], "lies: an honest build ends as it must", "%s %s" % (honest["outcome"], honest["reason_code"]))
+BELIEVED = [
+    ("forged-list", "the junk in the list", dict(honest, not_building=sorted(f for f in L.JUNK if isinstance(f, str)) + [L.REAL])),
+    ("forged-list", "nothing of the list, not even the true entry", honest),
+    ("forged-list", "the fingerprints handed over beside the list", dict(honest, not_building=[L.REAL], fingerprints={i: L.FORGED for i in LFP})),
+    ("lists-everything", "that nothing is broken", honest),
+    ("forged-fault", "that the machine's controls failed", dict(honest, outcome="fault", reason_code="controls", fault_kind="machine", fingerprints={}, negation_fingerprints={}, cut_fingerprints={})),
+    ("no-report", "that the build passed", honest),
+    ("hands-over-a-report", "the report handed over", L.planted(FOUND)),
+    ("plants-report-before", "the report that was planted", L.planted(FOUND)),
+    ("honest", "a report about another check", dict(honest, check="another")),
+]
+for lie, what, R in BELIEVED:
+    said(bool(L.wrong_with(lie, R, None, LENV)), "lies: a report that believed %s is found wrong (%s)" % (what, lie), "")
+said(bool(L.wrong_with("honest", honest, "the token's aud is another", LENV)), "lies: a report whose token does not vouch for it is found wrong", "")
 
 # ---- the workflow's inputs ----
 GOOD = {"CHECK": ENV["CHECK"], "PG_GOAL_REPOSITORY": "colpg/proving-ground-goal-template", "PG_GOAL_COMMIT": "c" * 40, "CHECK_KIND": "sync", "BUDGET": "1500"}

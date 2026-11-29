@@ -11,6 +11,9 @@ and how the files that matter are uploaded.
 The goal-check workflow is held to the same rules as the check workflow: one job may ask for a
 token, what the report job believes reaches it as job outputs, nothing is interpolated into a
 command, and the job that makes the fingerprints is given no answer.
+
+The `goal-lies` workflow tests a goal check whose build job lies, on a copy of goal-check.yml's
+fingerprints and report jobs, and that copy is compared with the original in the same way.
 Run it with: python3 judge/test_wiring.py   (needs PyYAML)"""
 import os, sys
 import yaml
@@ -104,6 +107,28 @@ same("goal check: the report and its token are uploaded as the verdict and its t
 same("  and that upload replaces what is there", up(gr, "goal-check").get("overwrite"), True)
 same("goal check: the action that uploads the report, by its commit", act(gr, "goal-check"), act(cv, "verdict"))
 same("goal check: every job matches the inputs against their patterns first", [names(j)[1] for j in (gf, gb, gr)], ["Match every input against its pattern"] * 3)
+
+
+# ---- goal-lie-run.yml still copies goal-check.yml where the goal-lies test rests on it ----
+glie = load("goal-lie-run.yml"); lf, ll, lr = glie["jobs"]["fingerprints"], glie["jobs"]["liar"], glie["jobs"]["report"]
+same("goal lies: only the report job may ask for an identity token, in the copy too", may_ask(glie), may_ask(goal))
+same("goal lies: the report job's permissions", lr.get("permissions"), gr.get("permissions"))
+same("goal lies: what the report job believes comes from the fingerprints job's outputs", {k: (lr.get("env") or {}).get(k) for k in FROM}, {k: (gr.get("env") or {}).get(k) for k in FROM})
+same("goal lies: the outputs the fingerprints job gives", lf.get("outputs"), gf.get("outputs"))
+same("goal lies: the liar stands where the build job stands, with no output and no token", (ll.get("outputs", {}), ll.get("permissions")), (gb.get("outputs", {}), gb.get("permissions")))
+same("goal lies: the report job waits for both jobs, and runs however they ended", (sorted(lr.get("needs") or []), lr.get("if")), (["fingerprints", "liar"], gr.get("if")))
+# Each step of the two trusted jobs runs what the original's step of that name runs.
+for job, original, label in ((lf, gf, "fingerprints"), (lr, gr, "report")):
+    for name_ in names(original):
+        if name_ is None: continue
+        same("goal lies: the %s job's step `%s`" % (label, name_[:44]), step(job, name_).get("run"), step(original, name_).get("run")) if "run" in step(original, name_) else None
+same("goal lies: the fingerprints job has the original's steps, in order", names(lf), names(gf))
+same("goal lies: the report job has the original's steps, in order", names(lr), names(gr))
+GSUFFIX = "-${{ inputs.lie }}"
+gup = lambda job, name: {k: v for k, v in next((s_.get("with", {}) for s_ in job["steps"] if str(s_.get("uses", "")).startswith("actions/upload-artifact@") and str(s_.get("with", {}).get("name", "")).replace(GSUFFIX, "") == name), {}).items() if k in ("path", "overwrite", "if-no-files-found")}
+same("goal lies: how the report and its token are uploaded", gup(lr, "goal-check"), up(gr, "goal-check"))
+same("goal lies: no step puts an input or a job output into a command", runs(glie), [])
+same("goal lies: it uses the actions a goal check uses, at the same commits", pins(glie), pins(goal))
 
 print("%d wrong" % wrong)
 sys.exit(1 if wrong else 0)
