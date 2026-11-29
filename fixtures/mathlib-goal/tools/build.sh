@@ -47,7 +47,9 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 command -v bwrap > /dev/null || { echo "bubblewrap (bwrap) is not installed. Do not fall back to a bare lake build for answers you did not write."; exit 2; }
-lean="$(lean --print-prefix)"
+# Asked from the goal's own directory: with elan, `lean` picks its release from the directory it is
+# run in, and this script may be called from anywhere.
+lean="$(cd "$root" && lean --print-prefix)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$root/.lake/build" "$work/build"
