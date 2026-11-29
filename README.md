@@ -207,8 +207,9 @@ build. Every judgement of an answer, a first one or a second, is a run of `check
 | `report` | Nothing to build | Writes the report from the first job's outputs and the second job's list | `goal-check.json`, and `goal-check.jwt`, a token that vouches for it |
 
 Only the `build` job runs answers, and it is believed for one thing: a file it names is listed as
-not building if it could be an answer of this goal. A file it did not reach inside its time is
-listed too, since nothing showed that it builds. So all a lie there can cause is that answers are
+not building if it could be an answer of this goal. An answer that imports one that does not
+build is listed with it, since it does not build either. A file the job did not reach inside its
+time is listed too, since nothing showed that it builds. So all a lie there can cause is that answers are
 judged again. The fingerprints never pass through it, nor through the run's store of files.
 
 The `report` job alone may ask for an identity token. The token's audience is
@@ -266,8 +267,10 @@ that needed an answer in order to build would fail there, as it should.
   check. What that job can do is narrow by construction: it holds no token, and only a file that
   could be an answer of the goal is taken from its list. `judge/test_goal_check.py` feeds the
   report dishonest lists; no run does.
-- A goal check has been run on goals without dependencies only. For a goal that needs Mathlib,
-  every challenge's export is large, and ninety minutes may not be enough for several hundred.
+- A goal check has been run on goals without dependencies only: the goal template, four goals of
+  29 to 49 problems, and three copies of the template that were broken on purpose. For a goal that
+  needs Mathlib, every challenge's export is large, and ninety minutes may not be enough for
+  several hundred.
 - An accepted finding means the statement was proved as stated. Whether a statement says what its
   source says is not something a machine can judge.
 - The judge rests on Lean's logic and on at least one of its checkers being correct. Two of the
