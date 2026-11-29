@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# goal_inputs.sh
+#
+# Matches every input of the goal-check workflow against its pattern. The inputs arrive as
+# environment variables and are never put into a command. Every job runs this before it uses any
+# of them. Reads the environment. Changes nothing.
+set -euo pipefail
+[[ "${CHECK:-}" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "check"; exit 2; }
+[[ "${PG_GOAL_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$ ]] || { echo "goal_repository"; exit 2; }
+[[ "${PG_GOAL_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "goal_commit"; exit 2; }
+[[ "${CHECK_KIND:-}" =~ ^(sync|nightly)$ ]] || { echo "check_kind"; exit 2; }
+[[ "${BUDGET:-}" =~ ^[1-9][0-9]{1,3}$ ]] || { echo "budget_seconds"; exit 2; }
+[ "$BUDGET" -ge 60 ] && [ "$BUDGET" -le 1500 ] || { echo "budget_seconds"; exit 2; }
+echo "every input matches its pattern"

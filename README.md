@@ -1,7 +1,8 @@
 # Proving Ground checker
 
 The judge of Proving Ground: a workflow that takes one answer to one problem and says whether it
-is accepted, on GitHub-hosted machines that are thrown away afterwards.
+is accepted, on GitHub-hosted machines that are thrown away afterwards. A second workflow checks a
+whole goal at one commit, and judges nothing.
 
 Proving Ground is a part of [The Colony](https://thecolony.ai) that is still being designed. It
 does not exist as a service yet, and nothing starts this workflow in production. What works today
@@ -193,6 +194,55 @@ makes its answer job lie, and should not have one. `judge/test_wiring.py` compar
 the original where the test rests on it: which job may ask for a token, the steps that judge and
 that ask for it, and how the files that matter are uploaded.
 
+## A goal check
+
+The `goal-check` workflow is given a goal and a commit. It judges nothing. It says what every
+problem's fingerprint is at that commit, and which of the answers already in the goal no longer
+build. Every judgement of an answer, a first one or a second, is a run of `check`.
+
+| Job | Is given | Does | Hands on |
+| --- | --- | --- | --- |
+| `fingerprints` | The goal, with `Proofs/` and `Cuts/` taken out | Makes the challenge of each problem, of each settle problem's negation and of each cut, as the `challenge` job of a check does, and exports it | The SHA-256 of each export, as job outputs |
+| `build` | The goal as it is | Builds every file in `Proofs/` and `Cuts/` inside the sandbox, one at a time, each within the time budget | The files that did not build |
+| `report` | Nothing to build | Writes the report from the first job's outputs and the second job's list | `goal-check.json`, and `goal-check.jwt`, a token that vouches for it |
+
+Only the `build` job runs answers, and it is believed for one thing: a file it names is listed as
+not building if it could be an answer of this goal. A file it did not reach inside its time is
+listed too, since nothing showed that it builds. So all a lie there can cause is that answers are
+judged again. The fingerprints never pass through it, nor through the run's store of files.
+
+The `report` job alone may ask for an identity token. The token's audience is
+`proving-ground-goal-check:sha256:` and the hash of `goal-check.json`, and it names
+`goal-check.yml`. A verdict's token begins with another word and names `check.yml`, so neither
+can vouch for the other's file. `judge/verify_token.py --kind goal-check` checks one.
+
+| Outcome | Means |
+| --- | --- |
+| `passed` | Every challenge was built and exported, and the plain build ran to its end. The report gives `fingerprints`, `negation_fingerprints` and `cut_fingerprints`, and lists the answer files that did not build in `not_building` |
+| `failed` | The goal cannot be checked as it is at this commit. The report gives no fingerprint |
+| `fault` | A control misbehaved, or a job did not finish. It says nothing about the goal |
+
+Reasons for `failed`:
+
+| Reason | Means |
+| --- | --- |
+| `lean_release`, `lean_release_not_allowed` | The goal's `lean-toolchain` does not name a Lean release, or names one that is not in `lean-releases.json` |
+| `dependencies_refused` | A dependency is not on the allow-list, or the goal has a `lakefile.lean` |
+| `manifest_unreadable` | A manifest under `proving-ground/` cannot be read, or a challenge cannot be written from it |
+| `no_problems` | The goal has no problem |
+| `challenge_does_not_build` | At least one challenge does not build or cannot be exported. `failed_challenges` names up to twenty |
+| `challenges_out_of_time` | The challenges were not all made inside ninety minutes |
+| `too_many_problems` | The fingerprints do not fit in a job output. The limit is near a thousand problems |
+
+A fault is of the kind `machine` when it rests on the `fingerprints` job, which is given no
+answer, and `answer_side` when it rests on the `build` job. Whether a challenge that does not
+build is the goal's doing is decided as it is for an answer: a pair of the checker's own files
+that must be accepted is judged before the first challenge and again after the last, and if
+either fails the outcome is a fault.
+
+The `fingerprints` job removes `Proofs/` and `Cuts/` before anything is installed. A statement
+that needed an answer in order to build would fail there, as it should.
+
 ## Limits, stated plainly
 
 - A goal that needs Mathlib has its dependencies and Mathlib's published build cache fetched
@@ -212,6 +262,12 @@ that ask for it, and how the files that matter are uploaded.
   hand, or run it again, so a consumer of verdicts should believe only runs its own app started,
   and only their first attempt.
 - The certificate judge, for problems settled by a certificate and not a Lean file, is not built.
+- A goal check has no test yet in which its `build` job lies, as the `lies` workflow has for a
+  check. What that job can do is narrow by construction: it holds no token, and only a file that
+  could be an answer of the goal is taken from its list. `judge/test_goal_check.py` feeds the
+  report dishonest lists; no run does.
+- A goal check has been run on goals without dependencies only. For a goal that needs Mathlib,
+  every challenge's export is large, and ninety minutes may not be enough for several hundred.
 - An accepted finding means the statement was proved as stated. Whether a statement says what its
   source says is not something a machine can judge.
 - The judge rests on Lean's logic and on at least one of its checkers being correct. Two of the
@@ -226,7 +282,9 @@ python3 judge/test_classify.py       # how the judge's output is read
 python3 judge/test_screen.py         # the screen for files that run code
 python3 judge/test_verify_token.py   # the check of a verdict's token (needs openssl)
 python3 judge/test_deps.py           # the check of a goal's dependencies
-python3 judge/test_wiring.py         # the lying-job workflow still copies the real one (needs PyYAML)
+python3 judge/test_goal_check.py     # a goal check, for each way its jobs can end
+python3 judge/test_goal_run.py --goal <a checkout of the goal template>   # a goal check's steps, for real
+python3 judge/test_wiring.py         # the wiring of the three workflows (needs PyYAML)
 ```
 
 You need Lean 4.36, Python 3.11 or later, and

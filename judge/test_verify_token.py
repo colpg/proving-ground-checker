@@ -6,7 +6,7 @@ Run it with: python3 judge/test_verify_token.py   (needs the openssl command)"""
 import base64, hashlib, json, os, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verify_token import AUDIENCE, ISSUER, check  # noqa: E402
+from verify_token import AUDIENCE, GOAL_CHECK_AUDIENCE, ISSUER, KINDS, check  # noqa: E402
 
 b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 tmp = tempfile.mkdtemp()
@@ -53,10 +53,23 @@ CASES = [
     ("no token at all", VERDICT, "", [jwk], False),
     ("something that is not a token", VERDICT, "not.a.token", [jwk], False),
 ]
+# A goal check's report is vouched for the same way, with an audience and a workflow of its own.
+# Neither kind of token may vouch for the other kind of file, even when the bytes are the same.
+GOAL = dict(zip(("audience", "workflow"), KINDS["goal-check"]))
+goal_claims = with_(aud=GOAL_CHECK_AUDIENCE + hashlib.sha256(VERDICT).hexdigest(), workflow_ref=REPO + "/.github/workflows/goal-check.yml@refs/tags/pin-1")
+goal_good = token(pem, "k1", goal_claims)
+CASES += [
+    ("a goal check's token, for a goal check", VERDICT, goal_good, [jwk], True, GOAL),
+    ("a goal check's token, offered for a verdict", VERDICT, goal_good, [jwk], False),
+    ("a verdict's token, offered for a goal check", VERDICT, good, [jwk], False, GOAL),
+    ("a goal check's audience from the check workflow", VERDICT, token(pem, "k1", with_(aud=goal_claims["aud"])), [jwk], False, GOAL),
+    ("a verdict's audience from the goal-check workflow", VERDICT, token(pem, "k1", dict(goal_claims, aud=GOOD["aud"])), [jwk], False, GOAL),
+    ("a goal check's report replaced after the token was made", b'{"outcome": "passed"}\n', goal_good, [jwk], False, GOAL),
+]
 
 wrong = 0
-for label, verdict, tok, keys, want in CASES:
-    why, _ = check(verdict, tok, keys, REPO, RUN, SHA, ref="refs/tags/pin-1")
+for label, verdict, tok, keys, want, *more in CASES:
+    why, _ = check(verdict, tok, keys, REPO, RUN, SHA, ref="refs/tags/pin-1", **(more[0] if more else {}))
     good_ = (why is None) == want; wrong += not good_
     print("%-5s %-52s %s" % ("ok" if good_ else "WRONG", label, "vouched for" if why is None else why[:70]))
 print("%d wrong" % wrong)

@@ -10,6 +10,10 @@
 # 4. How the judge's output is read, on the judge's own wording, for the readings that cannot be
 #    produced on demand; the screen for files that run code; the check of a verdict's token; and
 #    the check of a goal's dependencies. Each of these is a small table of cases.
+# 5. A goal check. A table of cases for each way its jobs can end, with stand-ins for the steps
+#    that build. And its real steps on the goal template: the fingerprints must be the ones a
+#    check's challenge job gives, an answer that does not build must be the one file listed, and
+#    a statement that no longer exists must fail the goal.
 #
 # The corpus holds one file for each way a file can run code while it builds. Each must be refused
 # by the screen, and each must be shown to run code with the screen off. It also holds an answer
@@ -76,8 +80,29 @@ jobs:
         run: python3 judge/test_verify_token.py
       - name: The check of a goal's dependencies
         run: python3 judge/test_deps.py
-      - name: The workflow whose answer job lies still copies the real one where it matters
+      - name: A goal check, for each way its jobs can end, and the patterns of its inputs
+        run: python3 judge/test_goal_check.py
+      - name: The workflow whose answer job lies still copies the real one, and the goal check keeps the same separation
         run: python3 judge/test_wiring.py
+
+  goal-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the goal template at its pinned commit
+        run: |
+          set -euo pipefail
+          git init -q goal
+          git -C goal fetch -q --depth 1 "https://github.com/${TEMPLATE_REPOSITORY}.git" "$TEMPLATE_COMMIT"
+          git -C goal checkout -q FETCH_HEAD
+          test "$(git -C goal rev-parse HEAD)" = "$TEMPLATE_COMMIT"
+      - name: Install the goal's Lean release and let the sandbox start
+        run: bash judge/setup.sh goal
+      - name: A goal check's steps on the template, and on copies of it that are broken
+        run: python3 judge/test_goal_run.py --goal goal
 
   mathlib:
     runs-on: ubuntu-24.04

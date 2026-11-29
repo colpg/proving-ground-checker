@@ -1,10 +1,16 @@
-"""Checks that lie-run.yml still copies check.yml where it matters.
+"""Checks the wiring of the workflows: that lie-run.yml still copies check.yml where it matters,
+that goal-check.yml keeps the separation check.yml has, and that the names a consumer reads from
+GitHub's record of a run are still the ones it was told.
 
 The `lies` workflow tests what a check does when its answer job lies, on a copy of check.yml's
 challenge and verdict jobs. If the copy drifted, that test would pass while the real workflow had
 changed. This compares the parts the test rests on: which job may ask for an identity token, where
 the verdict job takes the challenge's hash from, the steps that judge and that ask for the token,
 and how the files that matter are uploaded.
+
+The goal-check workflow is held to the same rules as the check workflow: one job may ask for a
+token, what the report job believes reaches it as job outputs, nothing is interpolated into a
+command, and the job that makes the fingerprints is given no answer.
 Run it with: python3 judge/test_wiring.py   (needs PyYAML)"""
 import os, sys
 import yaml
@@ -58,5 +64,46 @@ same("  and that upload replaces what is there", up(check["jobs"]["challenge"], 
 same("the step that builds and exports the challenge", step(check["jobs"]["challenge"], "Build the challenge").get("run"), step(lie["jobs"]["challenge"], "Build the challenge").get("run"))
 act = lambda job, name: step(job, uses="actions/upload-artifact@", name=name).get("uses")
 same("the action that uploads the verdict, by its commit", act(cv, "verdict"), act(lv, "verdict"))
+
+# ---- what a consumer reads from GitHub's record of a check's run, by name ----
+answer_steps = [s.get("name") for s in check["jobs"]["answer"]["steps"]]
+after = lambda seq, name: seq[seq.index(name) + 1:][:1] if name in seq else None  # the step that follows a named one
+same("check: its jobs are named challenge, answer and verdict", sorted(check["jobs"]), ["answer", "challenge", "verdict"])
+same("check: the answer job has one step named `Fetch the answer`", answer_steps.count("Fetch the answer"), 1)
+# A fault before the answer is fetched is the machine's, and a consumer tells by this step's name and place.
+same("  and the next step is the first that touches the answer", after(answer_steps, "Fetch the answer"), ["Run the controls, build the answer in the sandbox, export it, run a control again"])
+
+# ---- the goal-check workflow ----
+goal = load("goal-check.yml")
+gf, gb, gr = goal["jobs"]["fingerprints"], goal["jobs"]["build"], goal["jobs"]["report"]
+started = lambda w: sorted(w.get(True) or w.get("on") or {})  # PyYAML reads the key `on` as a truth value
+same("goal check: started by workflow_dispatch and nothing else, as a check is", started(goal), started(check))
+same("  and that is workflow_dispatch", started(goal), ["workflow_dispatch"])
+same("goal check: only the report job may ask for an identity token", may_ask(goal), ["report"])
+same("goal check: the report job's permissions are the verdict job's", gr.get("permissions"), cv.get("permissions"))
+same("goal check: the report job waits for both jobs, and runs however they ended", (sorted(gr.get("needs") or []), gr.get("if")), (["build", "fingerprints"], "${{ always() }}"))
+FROM = {"STATE": "state", "REASON": "reason_code", "MESSAGE": "message", "LEAN": "lean", "FAILED": "failed_challenges",
+        "FINGERPRINTS": "fingerprints", "NEGATIONS": "negation_fingerprints", "CUTS": "cut_fingerprints"}
+same("goal check: what the report job believes comes from the fingerprints job's outputs", {k: (gr.get("env") or {}).get(k) for k in FROM}, {k: "${{ needs.fingerprints.outputs.%s }}" % v for k, v in FROM.items()})
+same("  and the fingerprints job gives each of them", sorted(gf.get("outputs") or {}), sorted(FROM.values()))
+same("  and the build job gives no output at all", gb.get("outputs", {}), {})
+names = lambda job: [s.get("name") for s in job["steps"]]
+TAKE = "Take every answer out of the goal"
+same("goal check: the fingerprints job takes every answer out as soon as the goal is fetched", after(names(gf), "Fetch the goal at its commit"), [TAKE])
+same("  by removing Proofs/ and Cuts/", step(gf, TAKE).get("run"), "rm -rf goal/Proofs goal/Cuts")
+same("  and the build job, which is there to build them, does not", TAKE in names(gb), False)
+runs = lambda w: sorted(str(s.get("name")) for j in w["jobs"].values() for s in j["steps"] if "${{" in str(s.get("run", "")))
+same("goal check: no step puts an input or a job output into a command", runs(goal), [])
+same("  nor does any step of a check", runs(check), [])
+pins = lambda w: sorted({s["uses"] for j in w["jobs"].values() for s in j["steps"] if "uses" in s})
+same("goal check: it uses the actions a check uses, at the same commits", pins(goal), pins(check))
+swap = lambda text: (text or "").replace("verdict", "goal-check")
+same("goal check: the step that asks for the token is the verdict job's, under its own names", step(gr, "Ask GitHub for a token").get("run"), swap(step(cv, "Ask GitHub for a token").get("run")))
+same("  and its audience begins with a word of its own", "audience=proving-ground-goal-check:sha256:${hash}" in step(gr, "Ask GitHub for a token").get("run", ""), True)
+same("goal check: the report and its token are uploaded as the verdict and its token are", up(gr, "goal-check"), {k: swap(v) if isinstance(v, str) else v for k, v in up(cv, "verdict").items()})
+same("  and that upload replaces what is there", up(gr, "goal-check").get("overwrite"), True)
+same("goal check: the action that uploads the report, by its commit", act(gr, "goal-check"), act(cv, "verdict"))
+same("goal check: every job matches the inputs against their patterns first", [names(j)[1] for j in (gf, gb, gr)], ["Match every input against its pattern"] * 3)
+
 print("%d wrong" % wrong)
 sys.exit(1 if wrong else 0)

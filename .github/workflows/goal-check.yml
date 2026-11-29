@@ -1,0 +1,210 @@
+# Checks ONE goal at one commit, in three jobs on three machines that are thrown away afterwards.
+# It judges nothing: every judgement of an answer is a run of the check workflow.
+#
+#   fingerprints  is given the goal with every answer taken out. It makes the challenge of each
+#                 problem, of each settle problem's negation and of each cut, as the challenge job
+#                 of a check does, and exports it. The SHA-256 of each export leaves as a job
+#                 output.
+#   build         is given the goal as it is, and builds every file in Proofs/ and Cuts/ inside a
+#                 sandbox with no network. It is the only job that runs answers, and all it is
+#                 believed for is which answer files did not build.
+#   report        is given nothing to build. It writes goal-check.json, the run's one result,
+#                 with a token that vouches for it.
+#
+# Every job of a run can write the run's store of files, so a file's name proves nothing about who
+# wrote it. Two things answer that, as in the check workflow. The fingerprints reach the report
+# job as job outputs, not through the store. And the report job alone may ask GitHub for an
+# identity token; it asks for one whose audience is the SHA-256 of goal-check.json, and hands it on
+# as goal-check.jwt. The audience begins with a word of its own, so that a goal check's token can
+# never vouch for a verdict, nor a verdict's for a goal check.
+#
+# A goal that the checker refuses before it builds anything (a Lean release or a dependency that
+# is not on the allow-lists, a manifest that cannot be read) has FAILED its check, and so has one
+# with a challenge that does not build. A machine that could not be set up, or a job that did not
+# finish, is a FAULT, which says nothing about the goal.
+#
+# Started only by workflow_dispatch, never by a pull request, so the workflow and the scripts that
+# run are those of the ref it was dispatched on. Every input is an identifier, a hash or a number.
+# Each is matched against a pattern before it is used, and none is ever interpolated into a
+# command: they travel as environment variables, and so do the fingerprints.
+#
+# No job holds a secret, and the token can only read this repository. Every action is pinned by
+# its full commit hash. Each job's time limit is above the sum of the limits inside it, and the
+# three together stay under three hours.
+name: goal-check
+run-name: goal check ${{ inputs.check }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: The identifier of the goal check
+        required: true
+        type: string
+      goal_repository:
+        description: The goal's public repository, as owner/name
+        required: true
+        type: string
+      goal_commit:
+        description: The goal's commit, 40 hex digits
+        required: true
+        type: string
+      check_kind:
+        description: Why the goal is checked
+        required: true
+        type: choice
+        options: [sync, nightly]
+      budget_seconds:
+        description: Seconds one answer file may take to build in the plain build (60 to 1500)
+        required: false
+        default: "1500"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goal-check-${{ inputs.check }}
+  cancel-in-progress: false
+
+env:
+  CHECK: ${{ inputs.check }}
+  PG_GOAL_REPOSITORY: ${{ inputs.goal_repository }}
+  PG_GOAL_COMMIT: ${{ inputs.goal_commit }}
+  CHECK_KIND: ${{ inputs.check_kind }}
+  BUDGET: ${{ inputs.budget_seconds }}
+
+jobs:
+  fingerprints:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 140
+    outputs:
+      # What the goal was refused for comes from the first of these steps, and everything else
+      # from the second, which runs only for a goal the first let through.
+      state: ${{ steps.make.outputs.state || steps.pre.outputs.state }}
+      reason_code: ${{ steps.make.outputs.reason_code || steps.pre.outputs.reason_code }}
+      message: ${{ steps.make.outputs.message || steps.pre.outputs.message }}
+      lean: ${{ steps.make.outputs.lean }}
+      failed_challenges: ${{ steps.make.outputs.failed_challenges }}
+      fingerprints: ${{ steps.make.outputs.fingerprints }}
+      negation_fingerprints: ${{ steps.make.outputs.negation_fingerprints }}
+      cut_fingerprints: ${{ steps.make.outputs.cut_fingerprints }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Match every input against its pattern
+        run: bash judge/goal_inputs.sh
+      - name: Fetch the goal at its commit
+        run: bash judge/fetch_goal.sh
+      - name: Take every answer out of the goal
+        # Before anything runs `lake` on it. A statement that needed an answer to build would fail
+        # here, as it should.
+        run: rm -rf goal/Proofs goal/Cuts
+      - name: Read the goal's Lean release, its dependencies and its manifests
+        id: pre
+        run: python3 judge/goal_check.py precheck --goal goal
+      - name: Install the goal's Lean release and let the sandbox start
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        timeout-minutes: 8
+        run: bash judge/setup.sh goal
+      - name: Check the goal's dependencies against the allow-list, then bring them in with their build cache
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        timeout-minutes: 15
+        run: bash judge/deps.sh goal
+      - name: Run the controls, make every challenge and export it, run a control again
+        id: make
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        timeout-minutes: 105
+        run: python3 judge/goal_check.py fingerprints --goal goal --total-seconds 5400
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Match every input against its pattern
+        run: bash judge/goal_inputs.sh
+      - name: Fetch the goal at its commit
+        run: bash judge/fetch_goal.sh
+      - name: Read the goal's Lean release, its dependencies and its manifests
+        id: pre
+        run: python3 judge/goal_check.py precheck --goal goal
+      - name: Install the goal's Lean release and let the sandbox start
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        timeout-minutes: 8
+        run: bash judge/setup.sh goal
+      - name: Check the goal's dependencies against the allow-list, then bring them in with their build cache
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        timeout-minutes: 15
+        run: bash judge/deps.sh goal
+      - name: Run the controls, build every answer in the sandbox, run a control again
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        timeout-minutes: 115
+        run: python3 judge/goal_check.py build --goal goal --budget "$BUDGET" --total-seconds 6000 --out "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ steps.pre.outputs.state == 'ok' }}
+        with:
+          name: build
+          path: ${{ runner.temp }}/build/build.json
+          if-no-files-found: error
+          retention-days: 1
+
+  report:
+    needs: [fingerprints, build]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The only job that may ask GitHub for an identity token.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # All of these come from the fingerprints job as job outputs, not through the artifact store,
+      # which the job that built the answers could reach.
+      STATE: ${{ needs.fingerprints.outputs.state }}
+      REASON: ${{ needs.fingerprints.outputs.reason_code }}
+      MESSAGE: ${{ needs.fingerprints.outputs.message }}
+      LEAN: ${{ needs.fingerprints.outputs.lean }}
+      FAILED: ${{ needs.fingerprints.outputs.failed_challenges }}
+      FINGERPRINTS: ${{ needs.fingerprints.outputs.fingerprints }}
+      NEGATIONS: ${{ needs.fingerprints.outputs.negation_fingerprints }}
+      CUTS: ${{ needs.fingerprints.outputs.cut_fingerprints }}
+      JOBS: fingerprints=${{ needs.fingerprints.result }},build=${{ needs.build.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Match every input against its pattern
+        run: bash judge/goal_inputs.sh
+      - name: Fetch the build job's report
+        if: ${{ needs.build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build
+          path: ${{ runner.temp }}/build
+      - name: Write the report
+        run: |
+          set -euo pipefail
+          python3 judge/goal_check.py report --build "$RUNNER_TEMP/build/build.json" --jobs "$JOBS" > goal-check.json
+          python3 -c "import json; r = json.load(open('goal-check.json')); print(r['outcome'], r['reason_code'], '|', r.get('message', ''), '|', len(r['fingerprints']), 'fingerprints,', len(r['not_building']), 'answer files listed as not building')"
+      - name: Ask GitHub for a token bound to this report
+        run: |
+          set -euo pipefail
+          hash="$(sha256sum goal-check.json | cut -d' ' -f1)"
+          curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=proving-ground-goal-check:sha256:${hash}" \
+            | python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' > goal-check.jwt
+          test -s goal-check.jwt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goal-check
+          path: |
+            goal-check.json
+            goal-check.jwt
+          if-no-files-found: error
+          # It replaces anything another job put there under this name.
+          overwrite: true
+          retention-days: 30
