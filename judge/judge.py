@@ -268,15 +268,16 @@ def first_error(text, default):
     return next((l.strip() for l in text.split("\n") if l.strip().startswith("error:") and "build failed" not in l), default)[:300]
 
 
-def make_challenge(goal, problem, kind, out):
+def make_challenge(goal, problem, kind, out, seconds=1500):
     """The challenge step. Returns the plan with the fingerprint; the export is <out>/challenge.ndjson.
-    Any failure here is the goal's, and raises."""
+    Any failure here is the goal's, and raises. A goal check, which makes every challenge of a goal
+    in one job, gives `seconds` to keep the whole of it inside its time limit."""
     p = plan(goal, problem, kind); t0 = time.time(); os.makedirs(out, exist_ok=True)
     path = os.path.join(goal, p["challenge_module"].replace(".", "/") + ".lean")
     os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w", encoding="utf-8").write(p["challenge_text"])
-    rc, o, e, _ = in_sandbox(["lake", "build", p["challenge_module"]], goal, 1500)
+    rc, o, e, _ = in_sandbox(["lake", "build", p["challenge_module"]], goal, seconds)
     assert rc == 0, "the challenge does not build (exit %s): %s" % (rc, first_error(o + e, (o + e).strip()[-300:]))
-    exp = os.path.join(out, "challenge.ndjson"); rc, _, e, _ = export(goal, p["challenge_module"], p, exp)
+    exp = os.path.join(out, "challenge.ndjson"); rc, _, e, _ = export(goal, p["challenge_module"], p, exp, timeout=min(900, seconds))
     assert rc == 0, "the challenge could not be exported (exit %s): %s" % (rc, e.strip()[-300:])
     return dict(p, fingerprint=sha_file(exp), export_bytes=os.path.getsize(exp), seconds=round(time.time() - t0, 1))
 

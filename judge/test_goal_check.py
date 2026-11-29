@@ -1,0 +1,221 @@
+"""Checks goal_check.py without Lean: what it refuses a goal for before it builds anything, how
+the fingerprints step and the build step end when a challenge or an answer does not build, what
+the report says for each way the two jobs can end, and the patterns of the workflow's inputs.
+
+The steps that run `lake` are replaced here by stand-ins, so that each ending can be produced on
+demand. test_goal_run.py runs the real steps on a real goal.
+Run it with: python3 judge/test_goal_check.py"""
+import contextlib, io, json, os, re, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import goal_check as G, judge  # noqa: E402
+
+tmp = tempfile.mkdtemp(); wrong = 0; n = 0
+
+
+def said(good, label, note=""):
+    global wrong
+    wrong += not good
+    print("%-5s %-66s %s" % ("ok" if good else "WRONG", label, note))
+
+
+# ---- small goals, made here ----
+PROBLEM = 'id = "%s"\nkind = "%s"\ntheorem = "G.%s"\nstatement = "G.%s.Statement"\n'
+CUT = 'id = "c"\nparent = "a"\nchildren = ["b"]\ntheorem = "G.c"\n'
+
+
+def goal(toolchain="leanprover/lean4:v4.36.0\n", packages=(), lakefile='name = "g"\n', problems=(("a", "prove"), ("b", "settle")), cuts=(("c", CUT),), extra=()):
+    """A goal directory with the files precheck reads. `extra` is (path, text) pairs written last."""
+    global n
+    n += 1; d = os.path.join(tmp, "g%d" % n); os.makedirs(os.path.join(d, "proving-ground", "problems")); os.makedirs(os.path.join(d, "proving-ground", "cuts"))
+    put = lambda rel, text: (os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True), open(os.path.join(d, rel), "w", encoding="utf-8").write(text))
+    if toolchain is not None: put("lean-toolchain", toolchain)
+    if packages is not None: put("lake-manifest.json", json.dumps({"version": "1.3.0", "packages": list(packages)}))
+    put("lakefile.toml", lakefile)
+    put("proving-ground/goal.toml", 'statements = "G.Statements"\npermitted_axioms = ["propext", "Quot.sound", "Classical.choice"]\n')
+    for i, kind in problems: put("proving-ground/problems/%s.toml" % i, PROBLEM % (i, kind, i, i))
+    for c, text in cuts: put("proving-ground/cuts/%s.toml" % c, text)
+    for rel, text in extra: put(rel, text)
+    return d
+
+
+PRECHECK = [
+    ("a goal with a problem, a settle problem and a cut", goal(), None),
+    ("no lean-toolchain file", goal(toolchain=None), "lean_release"),
+    ("a toolchain that is not a release", goal(toolchain="leanprover/lean4:nightly-2026-01-01\n"), "lean_release"),
+    ("a release that is not on the allow-list", goal(toolchain="leanprover/lean4:v4.35.0\n"), "lean_release_not_allowed"),
+    ("no lake-manifest.json", goal(packages=None), "dependencies_refused"),
+    ("a dependency that is not on the allow-list", goal(packages=[{"name": "x", "type": "git", "url": "https://github.com/someone/else", "rev": "a" * 40}]), "dependencies_refused"),
+    ("a lakefile.lean, which is code", goal(extra=[("lakefile.lean", "-- code\n")]), "dependencies_refused"),
+    ("a manifest whose id is not its file name", goal(extra=[("proving-ground/problems/a.toml", PROBLEM % ("z", "prove", "a", "a"))]), "manifest_unreadable"),
+    ("a manifest that is not TOML", goal(extra=[("proving-ground/problems/a.toml", "id = \n")]), "manifest_unreadable"),
+    ("a theorem name that is more than a name", goal(extra=[("proving-ground/problems/a.toml", 'id = "a"\nkind = "prove"\ntheorem = "G.a := sorry"\nstatement = "G.a.Statement"\n')]), "manifest_unreadable"),
+    ("a problem whose id ends in _neg", goal(problems=(("a", "prove"), ("a_neg", "prove")), cuts=()), "manifest_unreadable"),
+    ("a problem whose id starts with cut_", goal(problems=(("cut_a", "prove"),), cuts=()), "manifest_unreadable"),
+    ("a problem file whose name is not an identifier", goal(extra=[("proving-ground/problems/Big.toml", PROBLEM % ("Big", "prove", "a", "a"))]), "manifest_unreadable"),
+    ("a cut that names a child the goal does not have", goal(cuts=(("c", CUT.replace('["b"]', '["nope"]')),)), "manifest_unreadable"),
+    ("a cut whose children are not a list of names", goal(cuts=(("c", CUT.replace('["b"]', "7")),)), "manifest_unreadable"),
+    ("no problem at all", goal(problems=(), cuts=()), "no_problems"),
+]
+for label, d, want in PRECHECK:
+    refused, found = G.precheck(d)
+    got = refused[0] if refused else None
+    said(got == want, "precheck: " + label, "passed" if refused is None else "%s: %s" % (refused[0], refused[1][:60]))
+refused, found = G.precheck(goal())
+said(found == {"problems": ["a", "b"], "settle": ["b"], "cuts": ["c"]}, "precheck: it names the problems, the settle problems and the cuts", str(found))
+
+# ---- the fingerprints step and the build step, with stand-ins for everything that runs `lake` ----
+real = (judge.controls, judge.make_challenge, judge.in_sandbox, judge.oom_kills)
+H = lambda ident, kind: ("%s/%s" % (ident, kind)).encode().hex().ljust(64, "0")[:64]
+
+
+def stand_in(controls=(True, True), fail=(), slow=0.0, oom=()):
+    """Controls that pass or fail before and after; challenges and answers that fail by name."""
+    count = {"oom": 0}
+    judge.controls = lambda after=False: (controls[1] if after else controls[0], {})
+    def make(goal_, ident, kind, out, seconds=1500):
+        if slow: G.time.sleep(slow)
+        assert (ident, kind) not in fail, "the challenge does not build (exit 1): stand-in"
+        return {"fingerprint": H(ident, kind), "seconds": 0.0}
+    def build(cmd, goal_, timeout, stdout_to=None, watch=None):
+        if cmd[-1] in oom: count["oom"] += 1
+        return (1 if cmd[-1] in fail else 0), "", "", 0.0
+    judge.make_challenge, judge.in_sandbox, judge.oom_kills = make, build, (lambda: count["oom"])
+
+
+def quiet(step, *args):
+    """A step's findings, without the lines it prints as it goes."""
+    with contextlib.redirect_stdout(io.StringIO()): return step(*args)
+
+
+bare = goal()
+stand_in()
+F = quiet(G.fingerprints, bare, 600)
+said(F["state"] == "passed" and F["fingerprints"] == {"a": H("a", "proof"), "b": H("b", "proof")} and F["negation_fingerprints"] == {"b": H("b", "refutation")} and F["cut_fingerprints"] == {"c": H("c", "cut")},
+     "fingerprints: every problem, every settle problem's negation, every cut", "%s, %d + %d + %d" % (F["state"], len(F["fingerprints"]), len(F["negation_fingerprints"]), len(F["cut_fingerprints"])))
+none = lambda F: not any(F[m] for m in G.MAPS)
+for label, kw, state, code in [
+    ("a challenge that does not build fails the goal", dict(fail={("a", "proof")}), "failed", "challenge_does_not_build"),
+    ("a negation that does not build fails the goal", dict(fail={("b", "refutation")}), "failed", "challenge_does_not_build"),
+    ("a cut's challenge that does not build fails the goal", dict(fail={("c", "cut")}), "failed", "challenge_does_not_build"),
+    ("a control that fails before the challenges is a fault", dict(controls=(False, True)), "fault", "controls"),
+    ("a control that fails after them is a fault, whatever was built", dict(controls=(True, False)), "fault", "controls_after"),
+    ("  and a fault, not a failure, when a challenge did not build either", dict(controls=(True, False), fail={("a", "proof")}), "fault", "controls_after"),
+]:
+    stand_in(**kw); F = quiet(G.fingerprints, bare, 600)
+    said((F["state"], F["reason_code"]) == (state, code) and none(F), "fingerprints: " + label, "%s %s, %s" % (F["state"], F["reason_code"], "no fingerprints" if none(F) else "FINGERPRINTS GIVEN"))
+stand_in(fail={("a", "proof")}); F = quiet(G.fingerprints, bare, 600)
+said(F["failed_challenges"] == [{"id": "a", "kind": "proof", "message": "the challenge does not build (exit 1): stand-in"}], "fingerprints:   and the challenge that did not build is named", str(F["failed_challenges"])[:70])
+stand_in(slow=1.2); F = quiet(G.fingerprints, bare, 2)
+said((F["state"], F["reason_code"]) == ("failed", "challenges_out_of_time") and none(F), "fingerprints: challenges not reached inside the time fail the goal", "%s %s" % (F["state"], F["reason_code"]))
+stand_in(); keep = G.MAX_OUTPUT; G.MAX_OUTPUT = 100; F = quiet(G.fingerprints, bare, 600); G.MAX_OUTPUT = keep
+said((F["state"], F["reason_code"]) == ("failed", "too_many_problems") and none(F), "fingerprints: more than fits in a job output is refused whole", "%s %s" % (F["state"], F["reason_code"]))
+held = goal(extra=[("Proofs/a.lean", "theorem G.a : True := trivial\n")]); stand_in(); F = quiet(G.fingerprints, held, 600)
+said((F["state"], F["reason_code"]) == ("fault", "answers_present") and none(F), "fingerprints: a goal that still holds an answer is not touched", "%s %s" % (F["state"], F["reason_code"]))
+stand_in(); F = quiet(G.fingerprints, goal(toolchain="leanprover/lean4:v4.35.0\n"), 600)
+said((F["state"], F["reason_code"]) == ("failed", "lean_release_not_allowed"), "fingerprints: a goal the precheck refuses has failed", "%s %s" % (F["state"], F["reason_code"]))
+
+full = goal(extra=[("Proofs/a.lean", "x"), ("Proofs/b_neg.lean", "x"), ("Cuts/c.lean", "x"), ("Proofs/README.md", "x"), ("Proofs/Odd Name.lean", "x"), ("Proofs/sub/deep.lean", "x")])
+stand_in(); B = quiet(G.plain_build, full, 60, 600)
+said(B["state"] == "done" and B["files"] == 3 and B["not_building"] == [] and B["not_reached"] == [], "build: only Proofs/<id>.lean and Cuts/<id>.lean are answer files", "%s, %d files" % (B["state"], B["files"]))
+stand_in(fail={"Proofs.b_neg"}); B = quiet(G.plain_build, full, 60, 600)
+said(B["state"] == "done" and B["not_building"] == ["Proofs/b_neg.lean"], "build: an answer that does not build is listed, and the rest are not", str(B["not_building"]))
+stand_in(oom={"Cuts.c"}); B = quiet(G.plain_build, full, 60, 600)
+said(B["state"] == "done" and B["not_building"] == ["Cuts/c.lean"], "build: an answer the memory limit stopped is listed", str(B["not_building"]))
+stand_in(); B = quiet(G.plain_build, full, 60, 0)
+said(B["state"] == "done" and B["not_reached"] == ["Proofs/a.lean", "Proofs/b_neg.lean", "Cuts/c.lean"], "build: an answer not reached inside the time is listed as not reached", str(len(B["not_reached"])))
+for label, kw, code in [("a control that fails before the answers", dict(controls=(False, True)), "controls"), ("a control that fails after them", dict(controls=(True, False)), "controls_after")]:
+    stand_in(**kw); B = quiet(G.plain_build, full, 60, 600)
+    said(B["state"] == "fault" and B.get("reason_code") == code, "build: %s means the report says nothing" % label, "%s %s" % (B["state"], B.get("reason_code")))
+judge.controls, judge.make_challenge, judge.in_sandbox, judge.oom_kills = real
+
+# ---- the report, for each way the two jobs can end ----
+SHA_ = re.compile(r"[0-9a-f]{64}"); ID_ = re.compile(r"[a-z][a-z0-9_]{0,62}")
+
+
+def contract(R):
+    """What a consumer of goal checks requires of goal-check.json. Returns what is wrong with it."""
+    bad = []
+    if R.get("kind") != "proving-ground.goal-check.v1": bad.append("kind")
+    if R.get("outcome") not in ("passed", "failed", "fault"): bad.append("outcome")
+    if not (isinstance(R.get("reason_code"), str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", R["reason_code"])): bad.append("reason_code")
+    if (R.get("outcome") == "fault") != (R.get("fault_kind") in ("machine", "answer_side", "tampering")) or (R.get("outcome") != "fault" and "fault_kind" in R): bad.append("fault_kind")
+    if not (isinstance(R.get("check"), str) and 0 < len(R["check"]) <= 100): bad.append("check")
+    if R.get("check_kind") not in ("sync", "nightly"): bad.append("check_kind")
+    g = R.get("goal") or {}
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", str(g.get("repository"))) or not re.fullmatch(r"[0-9a-f]{40}", str(g.get("commit"))): bad.append("goal")
+    for m in ("fingerprints", "negation_fingerprints"):
+        if not (isinstance(R.get(m), dict) and all(ID_.fullmatch(k) and isinstance(v, str) and SHA_.fullmatch(v) for k, v in R[m].items())): bad.append(m)
+    if not (isinstance(R.get("not_building"), list) and all(isinstance(f, str) and re.fullmatch(r"(?:Proofs|Cuts)/[a-z][a-z0-9_]{0,66}\.lean", f) for f in R["not_building"])): bad.append("not_building")
+    if R.get("outcome") == "passed" and not R.get("fingerprints"): bad.append("passed without fingerprints")
+    if R.get("outcome") != "passed" and (R.get("fingerprints") or R.get("negation_fingerprints") or R.get("not_building")): bad.append("fingerprints beside a finding that is not passed")
+    return bad
+
+
+FP = {"a": "1" * 64, "b": "2" * 64}; NEG = {"b": "3" * 64}; CUTS = {"c": "4" * 64}
+ENV = {"CHECK": "0d6b2a52-7c1e-4d0a-9d55-3d0c1f0e8a11", "CHECK_KIND": "sync", "PG_GOAL_REPOSITORY": "colpg/proving-ground-goal-template", "PG_GOAL_COMMIT": "c" * 40,
+       "STATE": "passed", "REASON": "passed", "MESSAGE": json.dumps("4 challenges built and exported in 3 seconds"), "LEAN": json.dumps("Lean (version 4.36.0)"), "FAILED": "[]",
+       "FINGERPRINTS": json.dumps(FP), "NEGATIONS": json.dumps(NEG), "CUTS": json.dumps(CUTS)}
+env = lambda **kw: dict(ENV, **kw)
+BOTH = {"fingerprints": "success", "build": "success"}
+done = lambda **kw: dict({"kind": G.BUILD_KIND, "state": "done", "files": 3, "not_building": [], "not_reached": []}, **kw)
+LIES = ["Proofs/other.lean", "Proofs/a_neg.lean", "Cuts/a.lean", "../../etc/passwd", "Proofs/a.lean\n", "proofs/a.lean", 7, None, ["Proofs/a.lean"], {"Proofs/a.lean": 1}]
+REPORT = [
+    ("both jobs done and every answer built", ENV, BOTH, done(), ("passed", "passed", None), []),
+    ("the build names an answer of the goal", ENV, BOTH, done(not_building=["Proofs/b_neg.lean", "Proofs/a.lean"]), ("passed", "passed", None), ["Proofs/a.lean", "Proofs/b_neg.lean"]),
+    ("the build did not reach a cut inside its time", ENV, BOTH, done(not_reached=["Cuts/c.lean"]), ("passed", "passed", None), ["Cuts/c.lean"]),
+    ("the build names files that are no answer of the goal", ENV, BOTH, done(not_building=LIES, not_reached=LIES), ("passed", "passed", None), []),
+    ("  and one that is, among them", ENV, BOTH, done(not_building=LIES + ["Proofs/a.lean"]), ("passed", "passed", None), ["Proofs/a.lean"]),
+    ("the build job did not finish", ENV, dict(BOTH, build="failure"), done(), ("fault", "build_job", "answer_side"), []),
+    ("the build job was cancelled", ENV, dict(BOTH, build="cancelled"), None, ("fault", "build_job", "answer_side"), []),
+    ("the build job left no report", ENV, BOTH, None, ("fault", "build_job", "answer_side"), []),
+    ("the build job's report is of another kind", ENV, BOTH, done(kind="proving-ground.goal-check.v1"), ("fault", "build_job", "answer_side"), []),
+    ("the build job reports a fault of its own", ENV, BOTH, done(state="fault", reason_code="controls_after"), ("fault", "build_job", "answer_side"), []),
+    ("the build job's lists are not lists", ENV, BOTH, done(not_building="Proofs/a.lean"), ("fault", "build_job", "answer_side"), []),
+    ("the build job's report is a list", ENV, BOTH, ["Proofs/a.lean"], ("fault", "build_job", "answer_side"), []),
+    ("the fingerprints job did not finish", ENV, dict(BOTH, fingerprints="failure"), done(), ("fault", "fingerprints_job", "machine"), []),
+    ("the fingerprints job was skipped", env(STATE="", FINGERPRINTS=""), dict(BOTH, fingerprints="skipped"), done(), ("fault", "fingerprints_job", "machine"), []),
+    ("the goal passed its precheck and no challenge was made", env(STATE="ok"), BOTH, done(), ("fault", "fingerprints_job", "machine"), []),
+    ("the fingerprints job found the machine not working", env(STATE="fault", REASON="controls", MESSAGE=json.dumps("the judge is not working on this machine")), BOTH, done(), ("fault", "controls", "machine"), []),
+    ("a challenge does not build", env(STATE="failed", REASON="challenge_does_not_build", FAILED=json.dumps([{"id": "a", "kind": "proof", "message": "unknown constant"}])), BOTH, done(), ("failed", "challenge_does_not_build", None), []),
+    ("  and the fingerprints job still sent fingerprints", env(STATE="failed", REASON="challenge_does_not_build"), BOTH, done(not_building=["Proofs/a.lean"]), ("failed", "challenge_does_not_build", None), []),
+    ("the precheck refused the goal's Lean release", env(STATE="failed", REASON="lean_release_not_allowed", FINGERPRINTS="", NEGATIONS="", CUTS=""), dict(BOTH, build="success"), None, ("failed", "lean_release_not_allowed", None), []),
+    ("a reason that is not a reason code", env(STATE="failed", REASON="Not A Code"), BOTH, done(), ("failed", "unreadable", None), []),
+    ("no fingerprints beside `passed`", env(FINGERPRINTS="{}"), BOTH, done(), ("fault", "fingerprints_output", "machine"), []),
+    ("fingerprints that are not JSON", env(FINGERPRINTS="{"), BOTH, done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a fingerprint that is not a hash", env(FINGERPRINTS=json.dumps({"a": "1" * 63})), BOTH, done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a fingerprint under a name that is no identifier", env(FINGERPRINTS=json.dumps({"A b": "1" * 64})), BOTH, done(), ("fault", "fingerprints_output", "machine"), []),
+    ("negations that did not arrive", env(NEGATIONS=""), BOTH, done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a nightly check", env(CHECK_KIND="nightly"), BOTH, done(not_building=["Proofs/a.lean"]), ("passed", "passed", None), ["Proofs/a.lean"]),
+]
+for label, e, jobs, build, want, listed in REPORT:
+    R = json.loads(json.dumps(G.report(e, jobs, build)))
+    got = (R.get("outcome"), R.get("reason_code"), R.get("fault_kind")); bad = contract(R)
+    good = got == want and R.get("not_building") == listed and not bad and (R["fingerprints"] == FP if want[0] == "passed" else True)
+    said(good, "report: " + label, "%s %s%s%s" % (got[0], got[1], " [%s]" % got[2] if got[2] else "", "; BREAKS THE CONTRACT: %s" % bad if bad else ""))
+R = G.report(env(STATE="failed", REASON="challenge_does_not_build", FAILED=json.dumps([{"id": "a", "kind": "proof", "message": "unknown constant"}])), BOTH, done())
+said(R.get("failed_challenges") == [{"id": "a", "kind": "proof", "message": "unknown constant"}], "report:   a failed check names the challenge that did not build", str(R.get("failed_challenges"))[:60])
+R = G.report(ENV, BOTH, done())
+said(R["cut_fingerprints"] == CUTS and R["judge"] == {"lean": "Lean (version 4.36.0)"} and R["check"] == ENV["CHECK"] and R["goal"] == {"repository": ENV["PG_GOAL_REPOSITORY"], "commit": "c" * 40},
+     "report:   it carries the check, the goal, the Lean release and the cuts' fingerprints", "")
+# The control for the contract itself: each of these must be found wrong.
+for label, change in [("a fault kind beside `passed`", dict(fault_kind="machine")), ("a fault with no kind", dict(outcome="fault")), ("`passed` with no fingerprints", dict(fingerprints={})),
+                      ("a file that is no answer file", dict(not_building=["Proofs/../x.lean"])), ("another kind of report", dict(kind="proving-ground.verdict.v2"))]:
+    said(bool(contract(dict(G.report(ENV, BOTH, done()), **change))), "contract: it is not satisfied by " + label, "")
+
+# ---- the workflow's inputs ----
+GOOD = {"CHECK": ENV["CHECK"], "PG_GOAL_REPOSITORY": "colpg/proving-ground-goal-template", "PG_GOAL_COMMIT": "c" * 40, "CHECK_KIND": "sync", "BUDGET": "1500"}
+INPUTS = [("every input as The Colony sends it", {}, 0), ("a nightly check with the smallest budget", {"CHECK_KIND": "nightly", "BUDGET": "60"}, 0),
+          ("a check with a space in it", {"CHECK": "a b"}, 2), ("a check that is a command", {"CHECK": "$(id)"}, 2), ("no check", {"CHECK": ""}, 2),
+          ("a repository with no owner", {"PG_GOAL_REPOSITORY": "goal"}, 2), ("a repository that is an address", {"PG_GOAL_REPOSITORY": "https://github.com/a/b"}, 2),
+          ("a commit of 39 digits", {"PG_GOAL_COMMIT": "c" * 39}, 2), ("a commit that is a branch", {"PG_GOAL_COMMIT": "master"}, 2),
+          ("a check kind of its own", {"CHECK_KIND": "weekly"}, 2), ("a budget below 60", {"BUDGET": "59"}, 2), ("a budget above 1500", {"BUDGET": "1501"}, 2),
+          ("a budget that is not a number", {"BUDGET": "15m"}, 2), ("a budget with a leading zero", {"BUDGET": "0900"}, 2)]
+for label, change, want in INPUTS:
+    rc = subprocess.run(["bash", os.path.join(HERE, "goal_inputs.sh")], env=dict({"PATH": os.environ["PATH"]}, **dict(GOOD, **change)), capture_output=True, text=True)
+    said(rc.returncode == want, "inputs: " + label, rc.stdout.strip()[:40])
+
+shutil.rmtree(tmp, ignore_errors=True)
+print("%d wrong" % wrong)
+sys.exit(1 if wrong else 0)

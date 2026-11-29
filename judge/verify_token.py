@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """verify_token.py --verdict FILE --token FILE --repository OWNER/NAME --run-id N --sha COMMIT
-                [--run-attempt 1] [--workflow check.yml] [--event workflow_dispatch] [--ref REF] [--jwks FILE]
+                [--kind verdict|goal-check] [--run-attempt 1] [--workflow FILE] [--event workflow_dispatch]
+                [--ref REF] [--jwks FILE]
 
 Checks that a verdict is vouched for by the job that made it. This is what a consumer of verdicts
 has to do before it believes one, and The Colony's own check should do the same.
+
+With `--kind goal-check` the file is a goal check's report, goal-check.json, and the same is
+checked of it. Its token's audience begins with another word and names another workflow file, so
+that neither kind of token can vouch for the other kind of file.
 
 All the files of a workflow run sit in one store that every job of the run can write, so a file
 named `verdict.json` proves nothing about who wrote it. The verdict job alone is permitted to ask
@@ -29,6 +34,9 @@ import argparse, base64, hashlib, hmac, json, sys, urllib.request
 ISSUER = "https://token.actions.githubusercontent.com"
 KEYS = ISSUER + "/.well-known/jwks"
 AUDIENCE = "proving-ground-verdict:sha256:"
+GOAL_CHECK_AUDIENCE = "proving-ground-goal-check:sha256:"
+# What each kind of file is vouched for with: the word its token's audience begins with, and the workflow that makes it.
+KINDS = {"verdict": (AUDIENCE, "check.yml"), "goal-check": (GOAL_CHECK_AUDIENCE, "goal-check.yml")}
 SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")  # the DigestInfo header for SHA-256
 unb64 = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
@@ -50,8 +58,9 @@ def signed_by(token, keys):
     return hmac.compare_digest(got, want)
 
 
-def check(verdict_bytes, token, keys, repository, run_id, sha, run_attempt="1", workflow="check.yml", event="workflow_dispatch", ref=None):
-    """Returns (None, claims) if the verdict is vouched for, or (the reason it is not, claims)."""
+def check(verdict_bytes, token, keys, repository, run_id, sha, run_attempt="1", workflow="check.yml", event="workflow_dispatch", ref=None, audience=AUDIENCE):
+    """Returns (None, claims) if the verdict is vouched for, or (the reason it is not, claims).
+    `audience` is the word the token's audience must begin with, before the file's hash."""
     try:
         token = token.strip()
         if token.count(".") != 2: return "the token is not a signed token", {}
@@ -59,7 +68,7 @@ def check(verdict_bytes, token, keys, repository, run_id, sha, run_attempt="1", 
         if not signed_by(token, keys): return "the token's signature is not one of GitHub's", claims
     except (ValueError, KeyError, TypeError) as e:
         return "the token could not be read: %s" % type(e).__name__, {}
-    want = {"iss": ISSUER, "aud": AUDIENCE + hashlib.sha256(verdict_bytes).hexdigest(), "repository": repository, "run_id": str(run_id),
+    want = {"iss": ISSUER, "aud": audience + hashlib.sha256(verdict_bytes).hexdigest(), "repository": repository, "run_id": str(run_id),
             "run_attempt": str(run_attempt), "sha": sha, "workflow_sha": sha, "event_name": event, "runner_environment": "github-hosted"}
     if ref: want["ref"] = ref
     for name, value in want.items():
@@ -72,12 +81,14 @@ def check(verdict_bytes, token, keys, repository, run_id, sha, run_attempt="1", 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], allow_abbrev=False)
     for n in ("--verdict", "--token", "--repository", "--run-id", "--sha"): ap.add_argument(n, required=True)
-    ap.add_argument("--run-attempt", default="1"); ap.add_argument("--workflow", default="check.yml")
+    ap.add_argument("--kind", choices=sorted(KINDS), default="verdict")
+    ap.add_argument("--run-attempt", default="1"); ap.add_argument("--workflow", default=None)
     ap.add_argument("--event", default="workflow_dispatch"); ap.add_argument("--ref", default=None); ap.add_argument("--jwks", default=None)
     A = ap.parse_args()
     keys = json.load(open(A.jwks, encoding="utf-8")) if A.jwks else json.load(urllib.request.urlopen(KEYS, timeout=30))
     try: token = open(A.token, encoding="ascii").read()
     except (OSError, ValueError): token = ""
-    why, claims = check(open(A.verdict, "rb").read(), token, keys["keys"], A.repository, A.run_id, A.sha, A.run_attempt, A.workflow, A.event, A.ref)
+    audience, workflow = KINDS[A.kind]
+    why, claims = check(open(A.verdict, "rb").read(), token, keys["keys"], A.repository, A.run_id, A.sha, A.run_attempt, A.workflow or workflow, A.event, A.ref, audience)
     if why: print("NOT vouched for:", why); sys.exit(1)
     print("vouched for: run %s attempt %s of %s at %s" % (claims["run_id"], claims["run_attempt"], claims["workflow_ref"], claims["sha"]))
