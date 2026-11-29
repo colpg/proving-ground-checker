@@ -53,6 +53,7 @@ PRECHECK = [
     ("a theorem name that is more than a name", goal(extra=[("proving-ground/problems/a.toml", 'id = "a"\nkind = "prove"\ntheorem = "G.a := sorry"\nstatement = "G.a.Statement"\n')]), "manifest_unreadable"),
     ("a problem whose id ends in _neg", goal(problems=(("a", "prove"), ("a_neg", "prove")), cuts=()), "manifest_unreadable"),
     ("a problem whose id starts with cut_", goal(problems=(("cut_a", "prove"),), cuts=()), "manifest_unreadable"),
+    ("a problem whose id starts with check_", goal(problems=(("check_a", "prove"),), cuts=()), "manifest_unreadable"),
     ("a problem file whose name is not an identifier", goal(extra=[("proving-ground/problems/Big.toml", PROBLEM % ("Big", "prove", "a", "a"))]), "manifest_unreadable"),
     ("a cut that names a child the goal does not have", goal(cuts=(("c", CUT.replace('["b"]', '["nope"]')),)), "manifest_unreadable"),
     ("a cut whose children are not a list of names", goal(cuts=(("c", CUT.replace('["b"]', "7")),)), "manifest_unreadable"),

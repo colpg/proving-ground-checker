@@ -7,7 +7,7 @@ from lines the judge really prints. Run it with: python3 judge/test_classify.py"
 import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from judge import KERNELS, OK_LINE, read_strict  # noqa: E402
+from judge import KERNELS, MAX_MESSAGE, OK_LINE, bounded, first_error, read_strict, whole_error  # noqa: E402
 
 TH = "X.x"
 
@@ -58,5 +58,48 @@ for label, rc, o, e, want in CASES:
     got = read_strict(rc, o, e, TH)[:2]
     good = got == want; wrong += not good
     print("%-5s %-54s %s" % ("ok" if good else "WRONG", label, "/".join(got)))
+
+# The message of an answer that does not build. This is the build's output from a real check of
+# 2026-11-29, the first answer the live system refused: `rfl` where a rewrite was needed. Until
+# then the message was the error's first line, which ends in the middle of Lean's sentence.
+ERROR = """error: Proofs/adj_symm.lean:10:4: Tactic `rfl` failed: The left-hand side
+  x
+is not definitionally equal to the right-hand side
+  flip i y
+
+case refine_2
+x y : List Bool
+i : Nat
+hi : i < x.length
+hy : y = flip i x
+⊢ x = flip i y"""
+BUILD = """✔ [8/11] Built Proofs.length_flip (178ms)
+✖ [10/11] Building Proofs.adj_symm (140ms)
+trace: .> LEAN_PATH=/home/runner/work/goal/.lake/build/lib/lean /opt/lean-4.36.0/bin/lean /home/runner/work/goal/Proofs/adj_symm.lean --json
+%s
+Some required targets logged failures:
+- Proofs.adj_symm
+error: build failed
+"""
+SECOND = "error: Proofs/adj_symm.lean:12:2: unsolved goals\n⊢ False"
+LONG = "error: Proofs/a.lean:1:0: unsolved goals\n" + "\n".join("h%d : x%d = y%d" % (i, i, i) for i in range(400)) + "\n⊢ False"
+whole = lambda s, *also: [l for l in s.split("\n")[:-1] if l not in ERROR.split("\n") + LONG.split("\n") + list(also)]
+MESSAGES = [
+    ("the whole first error, and nothing of Lake's", whole_error(BUILD % ERROR, "d") == ERROR),
+    ("the first error only, when a second follows", whole_error(BUILD % (ERROR + "\n" + SECOND), "d") == ERROR),
+    ("it ends at a warning", whole_error(BUILD % (ERROR + "\nwarning: Proofs/adj_symm.lean:3:0: unused variable"), "d") == ERROR),
+    ("it ends at the next file's line of the build", whole_error(BUILD % (ERROR + "\n✖ [11/11] Building Proofs.other (9ms)"), "d") == ERROR),
+    ("with no error line, the default", whole_error("✔ [2/11] Built Khrapchenko.Defs (215ms)\nerror: build failed\n", "the answer does not build") == "the answer does not build"),
+    ("a long error is held to the bound", len(whole_error(BUILD % LONG, "d")) <= MAX_MESSAGE),
+    ("  and says how long it was", whole_error(BUILD % LONG, "d").endswith("\n[cut: this message is %d characters long]" % len(LONG))),
+    ("  and is cut at the end of a line", whole(whole_error(BUILD % LONG, "d")) == []),
+    ("  and keeps more than the old 300 characters", len(whole_error(BUILD % LONG, "d")) > 1500),
+    ("one line longer than the bound is held to it too", len(bounded("x" * 5000)) <= MAX_MESSAGE and bounded("x" * 5000).endswith("[cut: this message is 5000 characters long]")),
+    ("a message inside the bound is left as it is", bounded(ERROR) == ERROR and bounded("") == ""),
+    ("first_error still gives one line, for a challenge that does not build", first_error(BUILD % ERROR, "d") == ERROR.split("\n")[0]),
+]
+for label, good in MESSAGES:
+    wrong += not good
+    print("%-5s message: %s" % ("ok" if good else "WRONG", label))
 print("%d wrong" % wrong)
 sys.exit(1 if wrong else 0)
