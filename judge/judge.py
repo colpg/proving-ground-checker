@@ -68,6 +68,19 @@ ANSWER_REASONS = ("build_failed", "theorem_missing", "export_failed", "timeout",
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*")
 ID = re.compile(r"[a-z][a-z0-9_]{0,62}")
 HIDDEN = re.compile("[​-‏  ‪-‮⁠-⁤⁦-⁩﻿￹-￻\U000e0001-\U000e007f]")
+# The lines the judge itself prints about a checker, as whole lines.
+JUDGE_LINES = (("run", r"Running (.+) kernel on solution"), ("accepts", r"(.+) kernel accepts the solution"),
+               ("rejected", r"(.+) kernel rejected the solution"), ("error", r"Error while interacting with (.+) kernel"))
+# A checker that stopped at a limit of its own and reported no error in the proof. Each entry is the one line of
+# the error output by which that checker says so, taken from a real run, and the limit's name for the message.
+# A checker with no entry here is never read as having stopped at a limit.
+LIMITS = {
+    # colpg/proving-ground-mod3, low_4_0, 2026-11-30 (ledger entry 238): five checkers accepted, and lean4lean
+    # ran out of its own steps on one declaration. The line's middle is a declaration's name, from the answer.
+    "lean4lean": (re.compile(r"uncaught exception: at .+: \(kernel\) deterministic timeout"), "deterministic timeout"),
+}
+# Lines of the error output that are a checker's notes and carry no finding, as seen in the same run.
+NOTES = (re.compile(r"con-(?:leche|ron): \d+ inductive blocks modelled in-process: .*"),)
 MAX_ANSWER = 256 * 1024
 MAX_MESSAGE = 2000            # characters of a rejection's message: room for Lean's first error, whole
 # Where Lean's first error ends: at Lean's next message, or at the next line that is Lake's own.
@@ -166,16 +179,78 @@ def oom_kills():
     except (OSError, AttributeError): return None
 
 
-def comparator(cwd, challenge, solution, theorem, axioms, timeout, exports=None):
-    """One run of Lean's judge. With `exports` it judges two export files and builds nothing."""
+def memory_peak():
+    """The most memory the control group has held at one time since setup.sh made it, in bytes. None without a
+    group, or where the kernel does not keep the figure. A job makes its group once and runs the answer's build, or
+    the judging of the two exports, inside it: the controls run outside it. So this is the peak of that work."""
+    if not CGROUP: return None
+    try: return int(open(os.path.join(CGROUP, "memory.peak")).read().strip())
+    except (OSError, ValueError): return None
+
+
+def kernel_clock(path, now=time.time):
+    """Returns (first, look). `look` reads what the judge has written to `path` since it last looked and notes in
+    `first` when each of the judge's own lines first appeared, in seconds from now. run() calls it once a second,
+    so the times are good to about a second. It never gives a reason to stop. look(True) also reads a last line
+    that has no line break."""
+    first = {}; t0 = now(); state = {"at": 0, "rest": b""}
+    def look(last=False):
+        try:
+            with open(path, "rb") as f: f.seek(state["at"]); new = f.read()
+        except OSError: return None
+        state["at"] += len(new); lines = (state["rest"] + new).split(b"\n"); state["rest"] = b"" if last else lines.pop()
+        seen = round(now() - t0, 1)
+        for raw in lines:
+            line = raw.decode("utf-8", "replace").rstrip("\r")
+            for word, pattern in JUDGE_LINES:
+                m = re.fullmatch(pattern, line)
+                if m: first.setdefault((word, m.group(1)), seen); break
+        return None
+    return first, look
+
+
+def kernel_times(first, total):
+    """[{name, outcome, seconds}] for the checkers in their order, from what kernel_clock noted: from the line that
+    says a checker starts to the line that says what it found. It is a measurement and no part of the finding: the
+    finding is read from the whole output, strictly, by read_strict. Where a line was not seen the figure is None,
+    and all the figures are None when the output of a run of some seconds arrived in one piece, which times nothing."""
+    at = sorted(set(first.values()))
+    flat = total is not None and total > 3 and (not at or at[-1] - at[0] < 1.5)
+    rows = []
+    for k in KERNELS:
+        start = first.get(("run", k)); ends = [first[x] for x in (("accepts", k), ("rejected", k), ("error", k)) if x in first]
+        outcome = "accepted" if ("accepts", k) in first else "rejected" if ("rejected", k) in first else None
+        rows.append({"name": k, "outcome": outcome, "seconds": None if flat or start is None or not ends else round(max(0.0, min(ends) - start), 1)})
+    return rows
+
+
+def comparator(cwd, challenge, solution, theorem, axioms, timeout, exports=None, stdout_to=None, watch=None):
+    """One run of Lean's judge. With `exports` it judges two export files and builds nothing. With `stdout_to`
+    the judge's standard output goes to that file and is not returned."""
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
         json.dump({"challenge_module": challenge, "solution_module": solution, "theorem_names": [theorem], "permitted_axioms": axioms}, f); cfg = f.name
     cmd = ["lake", "comparator", "--paranoid", "--config", cfg]
     if exports: cmd += ["--challenge-from-export", exports[0], "--solution-from-export", exports[1]]
     if NO_SANDBOX: cmd.append("--inadvisably-no-sandbox")
     if exports and CGROUP: cmd = ["bash", "-c", 'echo $$ | sudo -n tee "$0/cgroup.procs" > /dev/null && exec "$@"', CGROUP] + cmd
-    try: return run(cmd, cwd, timeout)
+    try: return run(cmd, cwd, timeout, stdout_to=stdout_to, watch=watch)
     finally: os.unlink(cfg)
+
+
+def stopped_at_limit(refused, errs):
+    """Did every checker that refused stop at a limit of its own? `errs` are the lines of the error output.
+    Returns [(checker, limit)], or None. It is None unless the WHOLE error output is accounted for: first one
+    limit line for each checker that refused, in the order the checkers ran; after those only checkers' notes and
+    the judge's own line that such a checker exited. A name from the answer can reach the error output inside a
+    checker's message, and can hold a line break. So one more line of any kind, a second limit line, or a limit
+    line that is not at the start, and the reading is not this one: an error in the proof is never hidden by it."""
+    if not refused or any(k not in LIMITS for k in refused) or len(errs) < len(refused): return None
+    for k, line in zip(refused, errs):
+        if not LIMITS[k][0].fullmatch(line): return None
+    for line in errs[len(refused):]:
+        m = re.fullmatch(r"error: (.+) exited with \d+", line)
+        if not ((m and m.group(1) in refused) or any(n.fullmatch(line) for n in NOTES)): return None
+    return [(k, LIMITS[k][1]) for k in refused]
 
 
 def read_strict(rc, out, err, theorem):
@@ -186,8 +261,7 @@ def read_strict(rc, out, err, theorem):
     said = []
     for line in out.split("\n"):
         line = line.rstrip("\r")
-        for word, pattern in (("run", r"Running (.+) kernel on solution"), ("accepts", r"(.+) kernel accepts the solution"),
-                              ("rejected", r"(.+) kernel rejected the solution"), ("error", r"Error while interacting with (.+) kernel")):
+        for word, pattern in JUDGE_LINES:
             m = re.fullmatch(pattern, line)
             if m: said.append((word, m.group(1))); break
         else:
@@ -209,7 +283,15 @@ def read_strict(rc, out, err, theorem):
     refused = [k for word, k in body if word == "rejected"]; passed = [k for word, k in body if word == "accepts"]
     if not refused: return ("accepted", "accepted", OK_LINE) if rc == 0 and closed else lost
     if closed or rc != 1: return lost
-    if passed: return "rejected", "checkers_disagree", ("rejected by %s; accepted by %s" % (", ".join(refused), ", ".join(passed)))[:300]
+    if passed:
+        # Some accept and some refuse. If every one that refused only stopped at a limit of its own, no checker
+        # found an error: the answer is still rejected, because it has to pass them all, but the checkers did
+        # not disagree about the proof. `checkers_disagree` is kept for a refusal that names a real error.
+        limit = stopped_at_limit(refused, [l.rstrip("\r") for l in errs])
+        if limit:
+            return "rejected", "checker_limit", ("%s stopped at a limit of its own and reported no error in the proof; accepted by %s"
+                                                 % (", ".join("%s (%s)" % kl for kl in limit), ", ".join(passed)))[:300]
+        return "rejected", "checkers_disagree", ("rejected by %s; accepted by %s" % (", ".join(refused), ", ".join(passed)))[:300]
     return "rejected", "checker_rejected", "rejected by every checker: %s" % ", ".join(refused)
 
 
@@ -387,12 +469,19 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
 
 def judge_exports(p, challenge, solution, budget):
     """The verdict step's judgement: Lean's judge on two exports, in an empty directory.
-    Returns (outcome, reason code, message, seconds, log tail)."""
+    Returns (outcome, reason code, message, seconds, log tail, what each checker took)."""
     empty = tempfile.mkdtemp(prefix="pg-verdict-"); killed = oom_kills()
-    try: rc, o, e, secs = comparator(empty, p["challenge_module"], p["solution_module"], p["theorem"], p["axioms"], budget, exports=(os.path.abspath(challenge), os.path.abspath(solution)))
-    finally: shutil.rmtree(empty, ignore_errors=True)
-    if killed is not None and oom_kills() != killed: return ("rejected", "resource_limit", "checking the answer used more of the memory than a check allows", secs, (o + e)[-4000:])
-    return read_strict(rc, o, e, p["theorem"]) + (secs, (o + e)[-4000:])
+    # The judge's output goes to a file outside the directory it works in, so that it can be read while the judge runs.
+    fd, log = tempfile.mkstemp(prefix="pg-judge-out-"); os.close(fd); first, look = kernel_clock(log)
+    try:
+        rc, _, e, secs = comparator(empty, p["challenge_module"], p["solution_module"], p["theorem"], p["axioms"], budget,
+                                    exports=(os.path.abspath(challenge), os.path.abspath(solution)), stdout_to=log, watch=look)
+        look(True); o = open(log, "rb").read().decode("utf-8", "replace")
+    finally:
+        shutil.rmtree(empty, ignore_errors=True); os.unlink(log)
+    kernels = kernel_times(first, secs)
+    if killed is not None and oom_kills() != killed: return ("rejected", "resource_limit", "checking the answer used more of the memory than a check allows", secs, (o + e)[-4000:], kernels)
+    return read_strict(rc, o, e, p["theorem"]) + (secs, (o + e)[-4000:], kernels)
 
 
 def lean_version():
@@ -441,7 +530,7 @@ def main():
             ok, before = controls(); rep["controls"] = before
             if not ok: fault("controls", "the judge is not working on this machine")
             else:
-                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out))
+                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out), memory_peak_bytes=memory_peak())
                 except GOAL_ERRORS as e: fault("goal", "%s: %s" % (type(e).__name__, e))
                 ok, after = controls(after=True); rep["controls_after"] = after
                 if not ok: fault("controls_after", "the judge stopped working on this machine while the answer was built")
@@ -469,7 +558,10 @@ def main():
         elif jobs.get("answer", "success") != "success" or not isinstance(report, dict): fault("answer_job", "the answer job did not finish")
         else:
             p = json.load(open(A.plan, encoding="utf-8")); V.update(problem=p["problem"], answer_kind=p["answer_kind"], theorem=p["theorem"])
-            V["answer_job"] = {x: report.get(x) for x in ("state", "reason_code", "message", "answer_sha256", "seconds", "export_bytes", "sandbox_route")}
+            V["answer_job"] = {x: report.get(x) for x in ("state", "reason_code", "message", "answer_sha256", "seconds", "export_bytes", "memory_peak_bytes", "sandbox_route")}
+            # The answer job ran the answer, so a figure from its report is passed on only if it is a plain number of bytes.
+            peak = V["answer_job"]["memory_peak_bytes"]
+            if not (type(peak) is int and 0 <= peak < 1 << 50): V["answer_job"]["memory_peak_bytes"] = None
             # The answer job ran the answer, so its report is held to the same length here as there.
             if isinstance(V["answer_job"]["message"], str): V["answer_job"]["message"] = bounded(V["answer_job"]["message"])
             ok, before = controls(); V["controls"] = before
@@ -479,8 +571,9 @@ def main():
             elif report.get("state") == "rejected" and report.get("reason_code") in ANSWER_REASONS:
                 V.update(outcome="rejected", reason_code=report["reason_code"], message=bounded(str(report.get("message"))), decided_by="answer job", log_tail=str(report.get("log_tail", ""))[-4000:])
             elif report.get("state") == "exported" and os.path.isfile(solution):
-                outcome, code, message, secs, tail = judge_exports(p, A.challenge, solution, A.budget)
-                V.update(outcome=outcome, reason_code=code, message=message, decided_by="verdict job", seconds=secs, log_tail=tail)
+                outcome, code, message, secs, tail, kernels = judge_exports(p, A.challenge, solution, A.budget)
+                V.update(outcome=outcome, reason_code=code, message=message, decided_by="verdict job", seconds=secs, memory_peak_bytes=memory_peak(), log_tail=tail)
+                V["judge"]["kernels"] = kernels
             else: fault("answer_report", "the answer job's report could not be read")
             if V["outcome"] != "fault":
                 ok, after = controls(after=True); V["controls_after"] = after
@@ -506,7 +599,7 @@ def main():
         margin = DISK_MARGIN if headroom is None else shutil.disk_usage(g).free - headroom
         rep = build_answer(g, problem, kind, raw, budget, out, restore=True, screen_code=screen_code, disk_margin=margin)
         if rep["state"] == "exported":
-            outcome, code, message, secs, _ = judge_exports(p, os.path.join(work, "c%d" % list(made).index(key), "challenge.ndjson"), os.path.join(out, "solution.ndjson"), budget)
+            outcome, code, message, secs, _, _ = judge_exports(p, os.path.join(work, "c%d" % list(made).index(key), "challenge.ndjson"), os.path.join(out, "solution.ndjson"), budget)
             secs += rep["seconds"]
         else: outcome, code, message, secs = "rejected", rep["reason_code"], rep["message"], rep["seconds"]
         if isolate: shutil.rmtree(g, ignore_errors=True)

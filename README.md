@@ -90,6 +90,7 @@ Reasons for a rejection:
 | `illegal_axiom` | It uses an axiom outside the permitted list. `sorry` is one | `verdict` |
 | `checker_rejected` | It built, and every checker then refused the proof | `verdict` |
 | `checkers_disagree` | It built, and some checkers refused the proof while others accepted it | `verdict` |
+| `checker_limit` | It built, some checkers accepted the proof, and every checker that did not accept it stopped at a limit of its own without finding an error | `verdict` |
 | `unrecognised` | The judge's output could not be read as any of the above | `verdict` |
 | `build_failed` | The answer does not build | `answer` |
 | `theorem_missing` | It does not declare the theorem | `answer`, `verdict`, or the form screen |
@@ -112,6 +113,31 @@ can see why it was refused.
 `checkers_disagree` is still a rejection, and it deserves a person's attention: either the answer
 leans on a fault in one checker, or a checker failed on a sound proof. It cannot be produced on
 demand, so its reading is tested on the judge's own wording only.
+
+`checker_limit` is a rejection too, because an answer has to pass every checker. It says something
+else: no checker found an error, and one of them ran out of its own steps on a declaration that
+the others got through. The message names that checker and the limit, then the checkers that
+accepted. The first such answer, on 2026-11-30, was read as `checkers_disagree`, and its error
+output is now a test. The reading is narrow on purpose. A checker counts as stopped at a limit
+only by a line that was seen in a real run (`LIMITS` in `judge.py`; today lean4lean's
+deterministic timeout is the one entry), and only when the whole error output is accounted for:
+the limit lines first, then nothing but checkers' notes and the judge's own line that the checker
+exited. A name from the answer can reach the error output and can hold a line break, so one line
+more of any kind and the reading is `checkers_disagree` again. An error in a proof is never read
+as a limit; a limit can be read as a disagreement, which errs on the side of a person looking.
+
+**What a check cost.** `verdict.json` also carries measurements. None of them decides anything.
+
+- `seconds`, for the judging of the two exports, and `answer_job.seconds` and
+  `answer_job.export_bytes` for the build and the export.
+- `memory_peak_bytes` and `answer_job.memory_peak_bytes`: the most memory each job's control
+  group held at one time. The answer's build, and the judging of the exports, are what runs in
+  that group. `null` where there is no group or the kernel does not keep the figure.
+- `judge.kernels`: for each checker in the judge's order its `name`, its `outcome` (`accepted`,
+  `rejected`, or `null` when it never reported) and its `seconds`, from the line that says it
+  starts to the line that says what it found. The output is read once a second while the judge
+  runs, so the times are good to about a second, and they are `null` when the output of a longer
+  run arrived in one piece.
 
 ## An answer is code
 
