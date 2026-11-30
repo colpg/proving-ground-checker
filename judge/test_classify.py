@@ -25,11 +25,37 @@ ALL, NONE = ["accepts"] * 6, ["rejected"] * 6
 ONE_NO = ["accepts", "rejected", "accepts", "accepts", "accepts", "accepts"]
 ONE_YES = ["rejected", "rejected", "accepts", "rejected", "rejected", "rejected"]
 E = "error: Lean paranoid exited with 1\n"
+# The error output of a real run, colpg/proving-ground-mod3 low_4_0 on 2026-11-30 (ledger entry 238): lean4lean ran
+# out of its own steps on one declaration, the other five checkers accepted, and the verdict said `checkers_disagree`.
+LIMIT = "uncaught exception: at _private.Proofs.low_4_0.0.FourCircuit.ck218: (kernel) deterministic timeout"
+NOTE = "con-%s: 1 inductive blocks modelled in-process: Lean.Syntax (30 generated records, checked by the fold as declarations and not counted as records of the file)"
+EXIT = "error: lean4lean exited with 1"
+REAL_238 = "\n".join([LIMIT, NOTE % "leche", NOTE % "ron", EXIT]) + "\n"
+MISMATCH = "uncaught exception: at Proofs.x: (kernel) declaration type mismatch"
+TWO_NO = ["accepts", "rejected", "rejected", "accepts", "accepts", "accepts"]
+NANODA_NO = ["accepts", "accepts", "rejected", "accepts", "accepts", "accepts"]
+err = lambda *lines: "\n".join(lines) + "\n"
 CASES = [
     ("every checker accepts", 0, out(ALL), "", ("accepted", "accepted")),
     ("every checker rejects", 1, out(NONE, closing=False), E, ("rejected", "checker_rejected")),
     ("one checker rejects, five accept", 1, out(ONE_NO, closing=False), E, ("rejected", "checkers_disagree")),
     ("one checker accepts, five reject", 1, out(ONE_YES, closing=False), E, ("rejected", "checkers_disagree")),
+    # A checker that stopped at a limit of its own, while others accepted, found no error: `checker_limit`.
+    ("the real error output of ledger entry 238", 1, out(ONE_NO, closing=False), REAL_238, ("rejected", "checker_limit")),
+    ("the limit line and the judge's exit line alone", 1, out(ONE_NO, closing=False), err(LIMIT, EXIT), ("rejected", "checker_limit")),
+    # It is that reading only when the whole error output is accounted for. Whatever is judged can add lines to it.
+    ("the limit line, and one line nobody knows", 1, out(ONE_NO, closing=False), err(LIMIT, "something else", EXIT), ("rejected", "checkers_disagree")),
+    ("the limit line, and a second exception naming an error", 1, out(ONE_NO, closing=False), err(LIMIT, MISMATCH, EXIT), ("rejected", "checkers_disagree")),
+    ("an error first, then a limit line", 1, out(ONE_NO, closing=False), err(MISMATCH, LIMIT, EXIT), ("rejected", "checkers_disagree")),
+    ("a name with a line break turns an error into a limit line and a rest", 1, out(ONE_NO, closing=False),
+     err("uncaught exception: at a: (kernel) deterministic timeout", "b: (kernel) declaration type mismatch", EXIT), ("rejected", "checkers_disagree")),
+    ("the limit line after a note, where a later checker could have printed it", 1, out(ONE_NO, closing=False), err(NOTE % "leche", LIMIT, EXIT), ("rejected", "checkers_disagree")),
+    ("two limit lines", 1, out(ONE_NO, closing=False), err(LIMIT, LIMIT, EXIT), ("rejected", "checkers_disagree")),
+    ("the exit line names a checker that did not refuse", 1, out(ONE_NO, closing=False), err(LIMIT, "error: nanoda exited with 1"), ("rejected", "checkers_disagree")),
+    ("lean4lean's limit line, but the checker that refused is another", 1, out(NANODA_NO, closing=False), err(LIMIT, "error: nanoda exited with 1"), ("rejected", "checkers_disagree")),
+    ("lean4lean at its limit and a second checker refusing", 1, out(TWO_NO, closing=False), err(LIMIT, EXIT, "error: nanoda exited with 1"), ("rejected", "checkers_disagree")),
+    ("every checker refuses, one of them at its limit", 1, out(NONE, closing=False), err(LIMIT, EXIT), ("rejected", "checker_rejected")),
+    ("the limit line, yet every checker accepts", 0, out(ALL), err(LIMIT), ("accepted", "accepted")),
     # The comparison's refusals: the first line of the error output, in the judge's fixed words.
     ("a different statement", 1, "", "error: Challenge and solution theorem statement do not match: 'X.x'\n", ("rejected", "statement_mismatch")),
     ("a changed definition", 1, "", "error: Const does not match between challenge and target 'X.x.Statement'\n", ("rejected", "definition_mismatch")),
@@ -58,6 +84,57 @@ for label, rc, o, e, want in CASES:
     got = read_strict(rc, o, e, TH)[:2]
     good = got == want; wrong += not good
     print("%-5s %-54s %s" % ("ok" if good else "WRONG", label, "/".join(got)))
+
+# What the new reading says: the checker and its limit, then the checkers that accepted, and nothing from the answer.
+said = read_strict(1, out(ONE_NO, closing=False), REAL_238, TH)[2]
+for label, good in (("the limit's message names the checker and the limit", said.startswith("lean4lean (deterministic timeout) stopped at a limit of its own")),
+                    ("  and the five that accepted", said.endswith("accepted by Lean paranoid, nanoda, con-leche, con-ron, Lean default")),
+                    ("  and no name from the answer", "FourCircuit" not in said and "ck218" not in said)):
+    wrong += not good
+    print("%-5s message: %s" % ("ok" if good else "WRONG", label))
+
+# What each checker took: read from the judge's output while it grows. The clock is given here, so nothing waits.
+import tempfile                                                                      # noqa: E402
+import judge as J                                                                    # noqa: E402
+clock = [0.0]
+with tempfile.NamedTemporaryFile("wb", delete=False) as f: path = f.name
+first, look = J.kernel_clock(path, now=lambda: clock[0])
+def add(text, t):
+    with open(path, "ab") as g: g.write(text.encode("utf-8"))
+    clock[0] = t; look()
+add("Running Lean paranoid kernel on solution\n", 1.0)
+add("Lean paranoid kernel accepts the solution\nRunning lean4lean kernel on solution\nlean4lean took 1180\n", 6.0)
+add("lean4lean kernel rejected the solution\nRunning nanoda kernel on solu", 13.0)   # the last line is not whole yet
+add("tion\n", 14.0)
+add("Lean paranoid kernel accepts the solution\n", 17.0)                            # a name prints a line of the judge's again
+add("nanoda kernel accepts the solution", 20.0); look(True)                          # the last line has no line break
+rows = J.kernel_times(first, 20.0)
+with tempfile.NamedTemporaryFile("wb", delete=False) as f: f.write(out(ALL).encode("utf-8")); whole = f.name
+first2, look2 = J.kernel_clock(whole, now=lambda: clock[0]); clock[0] = 50.0; look2(True)
+group = tempfile.mkdtemp(); kept = J.CGROUP
+def peak(text):
+    with open(os.path.join(group, "memory.peak"), "w") as g: g.write(text)
+    J.CGROUP = group
+    try: return J.memory_peak()
+    finally: J.CGROUP = kept
+J.CGROUP = ""; no_group = J.memory_peak(); J.CGROUP = kept
+TIMES = [
+    ("a checker's time runs from its starting line to its finding", rows[0] == {"name": "Lean paranoid", "outcome": "accepted", "seconds": 5.0}),
+    ("a checker that refused is timed the same way", rows[1] == {"name": "lean4lean", "outcome": "rejected", "seconds": 7.0}),
+    ("a line counts from when it is whole, and a last line without a break is read", rows[2] == {"name": "nanoda", "outcome": "accepted", "seconds": 6.0}),
+    ("a line printed a second time does not move the first", first[("accepts", "Lean paranoid")] == 6.0),
+    ("a checker that never started has no outcome and no time", rows[3:] == [{"name": k, "outcome": None, "seconds": None} for k in KERNELS[3:]]),
+    ("every checker is listed, in the judge's order", [r["name"] for r in rows] == list(KERNELS)),
+    ("output that arrived in one piece after a long run times nothing", all(r["seconds"] is None and r["outcome"] == "accepted" for r in J.kernel_times(first2, 50.0))),
+    ("  but a run of two seconds may have been that quick", all(r["seconds"] == 0.0 for r in J.kernel_times(first2, 2.0))),
+    ("the peak of memory is read from the control group", peak("123456789\n") == 123456789),
+    ("  and is nothing when the file holds no number", peak("max\n") is None),
+    ("  and nothing without a control group", no_group is None),
+]
+for label, good in TIMES:
+    wrong += not good
+    print("%-5s measure: %s" % ("ok" if good else "WRONG", label))
+os.unlink(path); os.unlink(whole)
 
 # The message of an answer that does not build. This is the build's output from a real check of
 # 2026-11-29, the first answer the live system refused: `rfl` where a rewrite was needed. Until
