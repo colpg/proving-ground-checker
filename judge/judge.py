@@ -78,9 +78,16 @@ LIMITS = {
     # colpg/proving-ground-mod3, low_4_0, 2026-11-30 (ledger entry 238): five checkers accepted, and lean4lean
     # ran out of its own steps on one declaration. The line's middle is a declaration's name, from the answer.
     "lean4lean": (re.compile(r"uncaught exception: at .+: \(kernel\) deterministic timeout"), "deterministic timeout"),
+    # A run of the judge on the maintainer's machine, 2026-11-30, on a theorem that evaluates a long loop: both
+    # Lean runs and nanoda accepted, lean4lean stopped as above, and these two ran out of the fuel they give one
+    # declaration. Each says so in one line, after its notes. The name in it is a declaration's, from the answer.
+    "con-leche": (re.compile(r"con-leche: internal error: fuel exhausted: defeq loop \[at theorem .+, fold position \d+\] \(--verified\) t=\d+(?:\.\d+)?s"), "fuel exhausted"),
+    "con-ron": (re.compile(r"con-ron: error: fuel exhausted: defeq loop \[at thm .+, fold position \d+\] \(--verified\) t=\d+(?:\.\d+)?s"), "fuel exhausted"),
 }
-# Lines of the error output that are a checker's notes and carry no finding, as seen in the same run.
-NOTES = (re.compile(r"con-(?:leche|ron): \d+ inductive blocks modelled in-process: .*"),)
+# Lines of the error output that are a checker's notes and carry no finding, as seen in those runs. A checker's
+# notes come before anything else it says.
+NOTES = {k: (re.compile(r"%s: \d+ inductive blocks modelled in-process: .*" % k),
+             re.compile(r"%s: \d+ declarations hoisted ahead of the pinned Nat operations they ground: .*" % k)) for k in ("con-leche", "con-ron")}
 MAX_ANSWER = 256 * 1024
 MAX_MESSAGE = 2000            # characters of a rejection's message: room for Lean's first error, whole
 # Where Lean's first error ends: at Lean's next message, or at the next line that is Lake's own.
@@ -239,17 +246,22 @@ def comparator(cwd, challenge, solution, theorem, axioms, timeout, exports=None,
 
 def stopped_at_limit(refused, errs):
     """Did every checker that refused stop at a limit of its own? `errs` are the lines of the error output.
-    Returns [(checker, limit)], or None. It is None unless the WHOLE error output is accounted for: first one
-    limit line for each checker that refused, in the order the checkers ran; after those only checkers' notes and
-    the judge's own line that such a checker exited. A name from the answer can reach the error output inside a
-    checker's message, and can hold a line break. So one more line of any kind, a second limit line, or a limit
-    line that is not at the start, and the reading is not this one: an error in the proof is never hidden by it."""
-    if not refused or any(k not in LIMITS for k in refused) or len(errs) < len(refused): return None
-    for k, line in zip(refused, errs):
-        if not LIMITS[k][0].fullmatch(line): return None
-    for line in errs[len(refused):]:
+    Returns [(checker, limit)], or None. It is None unless the WHOLE error output is accounted for, in the order
+    the checkers ran: for each checker its notes, if it has any, and then, if it refused, its one limit line;
+    and after the last checker only the judge's own line that a refusing checker exited. A name from the answer
+    can reach the error output inside a checker's message, and can hold a line break. So one more line of any
+    kind, a second limit line, a limit line of a checker that did not refuse, or a line out of its place, and
+    the reading is not this one: an error in the proof is never hidden by it."""
+    if not refused or any(k not in LIMITS for k in refused): return None
+    i = 0
+    for k in KERNELS:
+        while i < len(errs) and any(n.fullmatch(errs[i]) for n in NOTES.get(k, ())): i += 1
+        if k in refused:
+            if i >= len(errs) or not LIMITS[k][0].fullmatch(errs[i]): return None
+            i += 1
+    for line in errs[i:]:
         m = re.fullmatch(r"error: (.+) exited with \d+", line)
-        if not ((m and m.group(1) in refused) or any(n.fullmatch(line) for n in NOTES)): return None
+        if not (m and m.group(1) in refused): return None
     return [(k, LIMITS[k][1]) for k in refused]
 
 
@@ -289,8 +301,8 @@ def read_strict(rc, out, err, theorem):
         # not disagree about the proof. `checkers_disagree` is kept for a refusal that names a real error.
         limit = stopped_at_limit(refused, [l.rstrip("\r") for l in errs])
         if limit:
-            return "rejected", "checker_limit", ("%s stopped at a limit of its own and reported no error in the proof; accepted by %s"
-                                                 % (", ".join("%s (%s)" % kl for kl in limit), ", ".join(passed)))[:300]
+            return "rejected", "checker_limit", ("%s %sstopped at a limit of its own and reported no error in the proof; accepted by %s"
+                                                 % (", ".join("%s (%s)" % kl for kl in limit), "each " if len(limit) > 1 else "", ", ".join(passed)))[:300]
         return "rejected", "checkers_disagree", ("rejected by %s; accepted by %s" % (", ".join(refused), ", ".join(passed)))[:300]
     return "rejected", "checker_rejected", "rejected by every checker: %s" % ", ".join(refused)
 

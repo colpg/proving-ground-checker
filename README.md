@@ -115,16 +115,19 @@ leans on a fault in one checker, or a checker failed on a sound proof. It cannot
 demand, so its reading is tested on the judge's own wording only.
 
 `checker_limit` is a rejection too, because an answer has to pass every checker. It says something
-else: no checker found an error, and one of them ran out of its own steps on a declaration that
-the others got through. The message names that checker and the limit, then the checkers that
-accepted. The first such answer, on 2026-11-30, was read as `checkers_disagree`, and its error
-output is now a test. The reading is narrow on purpose. A checker counts as stopped at a limit
-only by a line that was seen in a real run (`LIMITS` in `judge.py`; today lean4lean's
-deterministic timeout is the one entry), and only when the whole error output is accounted for:
-the limit lines first, then nothing but checkers' notes and the judge's own line that the checker
-exited. A name from the answer can reach the error output and can hold a line break, so one line
-more of any kind and the reading is `checkers_disagree` again. An error in a proof is never read
-as a limit; a limit can be read as a disagreement, which errs on the side of a person looking.
+else: no checker found an error, and one or more of them ran out of their own steps on a
+declaration that the others got through. The message names each such checker and its limit, then
+the checkers that accepted. The first such answer, on 2026-11-30, was read as `checkers_disagree`,
+and its error output is now a test. The reading is narrow on purpose. A checker counts as stopped
+at a limit only by a line that was seen in a real run (`LIMITS` in `judge.py`): lean4lean's
+deterministic timeout, and the line by which con-leche and con-ron each say that the fuel they
+give one declaration ran out. And it counts only when the whole error output is accounted for, in
+the order the checkers ran: a checker's notes, then its limit line if it refused, and after the
+last checker nothing but the judge's own line that a refusing checker exited. A name from the
+answer can reach the error output and can hold a line break, so one line more of any kind, or a
+line out of its place, and the reading is `checkers_disagree` again. An error in a proof is never
+read as a limit; a limit can be read as a disagreement, which errs on the side of a person
+looking. The two Lean runs and nanoda have no entry: nobody has seen what they print at a limit.
 
 **What a check cost.** `verdict.json` also carries measurements. None of them decides anything.
 
