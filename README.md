@@ -72,6 +72,11 @@ runs in a control group with a limit on memory and on processes. It is stopped w
 short, and when its export grows too large. One time budget covers the build and the export
 together. Meeting a bound is a rejection, `resource_limit` or `timeout`.
 
+A build that the limit on processes stops does not say so itself: Lean exits with a code or aborts,
+as it would for a file that does not build. The control group counts every process and thread it
+turned away, and the answer step reads that count before the build and after. A build or an export
+that failed while the count rose is `resource_limit`. One that succeeded is not held to it.
+
 **The exit code alone is never believed.** On Ubuntu 24.04 as it comes, the judge's sandbox
 cannot start, and the judge then exits with 1, the same code as a rejection. The self-test has a
 job that checks this case reads as a fault.
@@ -203,6 +208,9 @@ implication is `sorry`. Some attack the checker and not the mathematics:
   screen, and each, built with the screen off, must leave a marker to show that it ran.
 - `fills_disk.lean` and `eats_memory.lean` use up the disk and the memory. Each must be a
   rejection, `resource_limit`, and the control that runs after it must still pass.
+- The limit on processes has a job of its own, `process-limit`: an honest answer of the template
+  is built in a control group that allows twelve processes, where its build cannot run. That too
+  must be `resource_limit`, with the controls passing before and after.
 
 The self-test judges every honest answer in the template, which must be accepted, and every corpus
 file. It does the same for a one-problem goal that needs Mathlib, in `fixtures/`. It runs the
