@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """goal_check.py precheck --goal DIR
-goal_check.py fingerprints --goal DIR [--total-seconds N]
+goal_check.py fingerprints --goal DIR [--total-seconds N]      (reads EXTRA_CUTS from the environment)
 goal_check.py build --goal DIR --out DIR [--budget SECONDS] [--total-seconds N]
 goal_check.py report [--build FILE] [--jobs fingerprints=RESULT,build=RESULT]
 
@@ -34,6 +34,15 @@ Whether a challenge that does not build is the goal's doing is decided as it is 
 pair of the checker's own files that must be accepted is judged before the first challenge and
 again after the last.
 
+A goal check can be given cuts that are in no manifest of the goal: cuts that were proposed from
+outside the goal's repository. They arrive as the input `extra_cuts`, a JSON list of
+{"id", "parent", "children", "theorem"}, and the fingerprints step makes the challenge of each
+after the goal's own, exactly as a check of such a cut does. None of them is the goal's doing, so
+none of them can fail the goal: one that cannot be read at this commit, or whose challenge does
+not build, or that was not reached inside the time, is named in the report with its reason, and
+the others get their fingerprints. A given cut whose fingerprint has changed has gone stale as a
+cut of the goal's own does, when a statement under it changes.
+
 The build step's word is believed for nothing but this: a file it names, if it is an answer file
 of this goal, is listed as not building. A file it did not reach inside its time is listed too,
 since nothing showed that it builds. All a lie there can cause is that answers are judged again.
@@ -57,12 +66,37 @@ MAX_OUTPUT = 100_000
 MAX_LISTED = 2000           # answer files one report names as not building
 MAX_FAILED = 20             # challenges one report names as not building
 MAPS = ("fingerprints", "negation_fingerprints", "cut_fingerprints")
+MAX_EXTRA = 200             # cuts one goal check may be given beside the goal's own
+MAX_EXTRA_TEXT = 60_000     # characters of the input that gives them: GitHub allows a run's inputs 65,535 in all
+EXTRA_REASONS = ("unreadable", "challenge_does_not_build", "not_reached")   # why a given cut has no fingerprint
+NO_EXTRA = {"extra_cut_fingerprints": {}, "extra_cuts_refused": []}
 compact = lambda x: json.dumps(x, separators=(",", ":"), sort_keys=True)
 
 
 def ids(goal, sub):
     d = os.path.join(goal, "proving-ground", sub)
     return sorted(f[:-5] for f in os.listdir(d) if f.endswith(".toml")) if os.path.isdir(d) else []
+
+
+def read_extra_cuts(text):
+    """The cuts a goal check was given beside the goal's own, from the text of the input `extra_cuts`. Returns a
+    list of {"id", "parent", "children", "theorem"}, empty for an empty text. Raises AssertionError for a text
+    that is not such a list. It reads no goal."""
+    if not text: return []
+    assert len(text) <= MAX_EXTRA_TEXT, "extra_cuts is longer than %d characters" % MAX_EXTRA_TEXT
+    try: cuts = json.loads(text)
+    except (ValueError, RecursionError): raise AssertionError("extra_cuts is not JSON") from None
+    assert isinstance(cuts, list) and len(cuts) <= MAX_EXTRA, "extra_cuts is not a list of at most %d cuts" % MAX_EXTRA
+    out = []
+    for c in cuts:
+        assert isinstance(c, dict) and sorted(c) == ["children", "id", "parent", "theorem"], "a cut in extra_cuts does not have exactly an id, a parent, children and a theorem"
+        assert isinstance(c["id"], str) and judge.ID.fullmatch(c["id"]), "a cut's id in extra_cuts is not an identifier"
+        assert isinstance(c["children"], list), "a cut's children in extra_cuts are not a list"
+        given = judge.given_cut(c["parent"], c["children"], c["theorem"])
+        assert given is not None, "a cut in extra_cuts names nothing"
+        out.append(dict(given, id=c["id"]))
+    assert len({c["id"] for c in out}) == len(out), "an id is given twice in extra_cuts"
+    return out
 
 
 def precheck(goal):
@@ -108,12 +142,14 @@ def answers_in(goal):
     return files
 
 
-def fingerprints(goal, total):
+def fingerprints(goal, total, extra=()):
     """The fingerprints step. Returns its findings: a state (passed, failed or fault) with a reason,
-    and the fingerprints of the problems, of the settle problems' negations and of the cuts."""
-    F = dict({m: {} for m in MAPS}, state="fault", reason_code="", message="", failed_challenges=[], lean=judge.lean_version())
+    and the fingerprints of the problems, of the settle problems' negations and of the cuts. `extra`
+    is the cuts that were given beside the goal's own, as read_extra_cuts() returns them: each gets a
+    fingerprint or a reason why it has none, and none of them changes the state."""
+    F = dict({m: {} for m in MAPS}, state="fault", reason_code="", message="", failed_challenges=[], lean=judge.lean_version(), extra_cut_fingerprints={}, extra_cuts_refused=[])
     # Fingerprints leave this step only with `passed`: never some of a goal's, and never beside a fault.
-    end = lambda state, code, message: dict(F, state=state, reason_code=code, message=str(message)[:300], **({} if state == "passed" else {m: {} for m in MAPS}))
+    end = lambda state, code, message: dict(F, state=state, reason_code=code, message=str(message)[:300], **({} if state == "passed" else dict({m: {} for m in MAPS}, **NO_EXTRA)))
     if any(os.path.exists(os.path.join(goal, d)) for d in ("Proofs", "Cuts")):
         return end("fault", "answers_present", "the goal still holds Proofs/ or Cuts/, and this step is given no answer")
     refused, found = precheck(goal)
@@ -132,6 +168,21 @@ def fingerprints(goal, total):
             print("challenge %-40s %-10s DOES NOT BUILD: %s" % (ident, kind, str(e)[:200]), flush=True); continue
         F[where][ident] = p["fingerprint"]
         print("challenge %-40s %-10s %s  %6.1fs  export %d bytes" % (ident, kind, p["fingerprint"][:16], p["seconds"], p["export_bytes"]), flush=True)
+    # The cuts that were given, in what is left of the time and before the last control. A goal's own challenge
+    # that fails has failed the goal. A given cut that fails is named with its reason, and the goal has still passed.
+    def refuse(c, code, message):
+        F["extra_cuts_refused"].append({"id": c["id"], "reason_code": code, "message": str(message)[:200]})
+        print("given cut %-40s %s: %s" % (c["id"], code.upper(), str(message)[:200]), flush=True)
+    for c in extra:
+        left = total - (time.time() - t0)
+        if left < 1: refuse(c, "not_reached", "not reached inside %d seconds" % total); continue
+        # Whether the cut can be stated at this commit, and then whether its challenge builds: two reasons.
+        try: judge.plan(goal, c["id"], "cut", c)
+        except judge.GOAL_ERRORS as e: refuse(c, "unreadable", "%s: %s" % (type(e).__name__, e)); continue
+        try: p = judge.make_challenge(goal, c["id"], "cut", work, seconds=max(1, min(1500, int(left))), cut=c)
+        except judge.GOAL_ERRORS as e: refuse(c, "challenge_does_not_build", e); continue
+        F["extra_cut_fingerprints"][c["id"]] = p["fingerprint"]
+        print("given cut %-40s %s  %6.1fs  export %d bytes" % (c["id"], p["fingerprint"][:16], p["seconds"], p["export_bytes"]), flush=True)
     shutil.rmtree(work, ignore_errors=True); spent = time.time() - t0
     ok, after = judge.controls(after=True); F["controls_after"] = after
     if not ok: return end("fault", "controls_after", "the judge stopped working on this machine while the challenges were made")
@@ -139,7 +190,10 @@ def fingerprints(goal, total):
     if bad: return end("failed", "challenge_does_not_build", "%d of %d challenges do not build; the first is %s (%s): %s" % (len(bad), len(todo), bad[0]["id"], bad[0]["kind"], bad[0]["message"]))
     if late: return end("failed", "challenges_out_of_time", "%d of %d challenges were not reached inside %d seconds" % (late, len(todo), total))
     if any(len(compact(F[m])) > MAX_OUTPUT for m in MAPS): return end("failed", "too_many_problems", "the goal's fingerprints do not fit in one goal check")
-    return end("passed", "passed", "%d challenges built and exported in %.0f seconds" % (len(todo), spent))
+    # With at most MAX_EXTRA cuts and messages of 200 characters, what is said of the given cuts fits a job output.
+    assert all(len(compact(F[m])) <= MAX_OUTPUT for m in NO_EXTRA), "what is said of the given cuts does not fit a job output"
+    given = "; of %d cuts that were given, %d have a fingerprint" % (len(extra), len(F["extra_cut_fingerprints"])) if extra else ""
+    return end("passed", "passed", "%d challenges built and exported in %.0f seconds%s" % (len(todo), spent, given))
 
 
 def plain_build(goal, budget, total):
@@ -173,6 +227,15 @@ def read_map(text):
     return m if good else None
 
 
+def read_refused(text):
+    """A job output that must be a list of given cuts with the reason each has no fingerprint. Returns the list, or None."""
+    try: l = json.loads(text or "")
+    except ValueError: return None
+    good = isinstance(l, list) and all(isinstance(r, dict) and sorted(r) == ["id", "message", "reason_code"] and isinstance(r["id"], str) and judge.ID.fullmatch(r["id"])
+                                       and r["reason_code"] in EXTRA_REASONS and isinstance(r["message"], str) and len(r["message"]) <= 200 for r in l)
+    return l if good else None
+
+
 def unquote(text, default=None):
     """A job output that was written as JSON. Returns the value, or `default`."""
     try: return json.loads(text or "")
@@ -186,7 +249,9 @@ def report(env, jobs, build):
          "goal": {"repository": env.get("PG_GOAL_REPOSITORY"), "commit": env.get("PG_GOAL_COMMIT")},
          "checker": {x: env.get(e) for x, e in (("repository", "GITHUB_REPOSITORY"), ("sha", "GITHUB_SHA"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"), ("workflow_ref", "GITHUB_WORKFLOW_REF"), ("event", "GITHUB_EVENT_NAME"), ("actor", "GITHUB_ACTOR"), ("triggering_actor", "GITHUB_TRIGGERING_ACTOR"))},
          "jobs": jobs, "judge": {"lean": unquote(env.get("LEAN"))},
-         "fingerprints": {}, "negation_fingerprints": {}, "cut_fingerprints": {}, "not_building": []}
+         "fingerprints": {}, "negation_fingerprints": {}, "cut_fingerprints": {}, "not_building": [],
+         # The cuts that were given beside the goal's own: a fingerprint for each, or the reason it has none.
+         "extra_cuts": {"fingerprints": {}, "refused": []}}
 
     def end(outcome, code, message, fault_kind=None):
         R.update(outcome=outcome, reason_code=code if isinstance(code, str) and REASON.fullmatch(code) else "unreadable", message=str(message or "")[:300])
@@ -205,14 +270,21 @@ def report(env, jobs, build):
         return end("failed", env.get("REASON"), said)
     fp, neg, cuts = (read_map(env.get(n)) for n in ("FINGERPRINTS", "NEGATIONS", "CUTS"))
     if not fp or neg is None or cuts is None: return end("fault", "fingerprints_output", "the fingerprints did not arrive as their job gave them")
+    # The cuts that were given: every one of them, and nothing else, has a fingerprint or a reason. What was
+    # given is read from the input itself, which every job matched against its pattern before it went on.
+    try: asked = [c["id"] for c in read_extra_cuts(env.get("EXTRA_CUTS") or "")]
+    except AssertionError: asked = None
+    extra, refused = read_map(env.get("EXTRA") or "{}"), read_refused(env.get("EXTRA_REFUSED") or "[]")
+    if asked is None or extra is None or refused is None or sorted(list(extra) + [r["id"] for r in refused]) != sorted(asked):
+        return end("fault", "fingerprints_output", "what was found of the cuts that were given did not arrive as its job gave it")
     lists = [build.get(k) for k in ("not_building", "not_reached")] if isinstance(build, dict) else []
     if jobs.get("build") != "success" or not lists or build.get("kind") != BUILD_KIND or build.get("state") != "done" or not all(isinstance(l, list) for l in lists):
         return end("fault", "build_job", "the plain build of the goal's answers did not finish", "answer_side")
     # Only a file that could be an answer of this goal is listed, whatever the build job said.
-    known = {"Proofs/%s.lean" % i for i in fp} | {"Proofs/%s_neg.lean" % i for i in neg} | {"Cuts/%s.lean" % c for c in cuts}
+    known = {"Proofs/%s.lean" % i for i in fp} | {"Proofs/%s_neg.lean" % i for i in neg} | {"Cuts/%s.lean" % c for c in list(cuts) + asked}
     pick = lambda l: sorted({f for f in l if isinstance(f, str) and f in known})
     broken, late = pick(lists[0]), pick(lists[1])
-    R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, not_building=sorted(set(broken + late))[:MAX_LISTED],
+    R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused}, not_building=sorted(set(broken + late))[:MAX_LISTED],
              plain_build={"did_not_build": len(broken), "not_reached": len(late)})
     return end("passed", "passed", said)
 
@@ -243,9 +315,10 @@ def main():
 
     if A.cmd == "fingerprints":
         # Trusted with the fingerprints: it is given the goal and no answer.
-        F = fingerprints(os.path.abspath(A.goal), A.total_seconds)
+        # The cuts that were given arrive in the environment, as every input does. goal_inputs.sh has read them once.
+        F = fingerprints(os.path.abspath(A.goal), A.total_seconds, read_extra_cuts(os.environ.get("EXTRA_CUTS", "")))
         outputs([("state", F["state"]), ("reason_code", F["reason_code"]), ("message", json.dumps(F["message"])), ("lean", json.dumps(F["lean"])),
-                 ("failed_challenges", compact(F["failed_challenges"]))] + [(m, compact(F[m])) for m in MAPS])
+                 ("failed_challenges", compact(F["failed_challenges"]))] + [(m, compact(F[m])) for m in MAPS + tuple(NO_EXTRA)])
         print(F["state"], F["reason_code"], "|", F["message"]); return
 
     if A.cmd == "build":

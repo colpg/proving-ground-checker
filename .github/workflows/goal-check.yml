@@ -54,6 +54,11 @@ on:
         required: true
         type: choice
         options: [sync, nightly]
+      extra_cuts:
+        description: Cuts that are in no manifest of the goal, to be fingerprinted beside its own. A JSON list of {"id", "parent", "children", "theorem"}, at most 200 of them
+        required: false
+        default: ""
+        type: string
       budget_seconds:
         description: Seconds one answer file may take to build in the plain build (60 to 1500)
         required: false
@@ -72,6 +77,7 @@ env:
   PG_GOAL_REPOSITORY: ${{ inputs.goal_repository }}
   PG_GOAL_COMMIT: ${{ inputs.goal_commit }}
   CHECK_KIND: ${{ inputs.check_kind }}
+  EXTRA_CUTS: ${{ inputs.extra_cuts }}
   BUDGET: ${{ inputs.budget_seconds }}
 
 jobs:
@@ -89,6 +95,9 @@ jobs:
       fingerprints: ${{ steps.make.outputs.fingerprints }}
       negation_fingerprints: ${{ steps.make.outputs.negation_fingerprints }}
       cut_fingerprints: ${{ steps.make.outputs.cut_fingerprints }}
+      # The cuts that were given beside the goal's own: a fingerprint for each, or the reason it has none.
+      extra_cut_fingerprints: ${{ steps.make.outputs.extra_cut_fingerprints }}
+      extra_cuts_refused: ${{ steps.make.outputs.extra_cuts_refused }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -172,6 +181,8 @@ jobs:
       FINGERPRINTS: ${{ needs.fingerprints.outputs.fingerprints }}
       NEGATIONS: ${{ needs.fingerprints.outputs.negation_fingerprints }}
       CUTS: ${{ needs.fingerprints.outputs.cut_fingerprints }}
+      EXTRA: ${{ needs.fingerprints.outputs.extra_cut_fingerprints }}
+      EXTRA_REFUSED: ${{ needs.fingerprints.outputs.extra_cuts_refused }}
       JOBS: fingerprints=${{ needs.fingerprints.result }},build=${{ needs.build.result }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
