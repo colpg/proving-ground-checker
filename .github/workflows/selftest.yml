@@ -16,6 +16,11 @@
 #    a statement that no longer exists must fail the goal. The Mathlib job runs the steps once
 #    more, on a goal with dependencies.
 #
+# 6. The limit on processes. An honest answer of the template is built by the answer step in a
+#    control group that allows twelve processes, where its build cannot run. That must be read as
+#    `resource_limit`, and not as a file that does not build. The corpus job is the control: there
+#    the same answer, under the limit a check has, is accepted.
+#
 # The corpus holds one file for each way a file can run code while it builds. Each must be refused
 # by the screen, and each must be shown to run code with the screen off. It also holds an answer
 # that fills the disk and one that takes all the memory, which must be rejections and not faults.
@@ -85,8 +90,45 @@ jobs:
         run: python3 judge/test_goal_check.py
       - name: A cut that is in no manifest of the goal, given as inputs
         run: python3 judge/test_given_cut.py
+      - name: How a build that the limit on processes stopped is read
+        run: python3 judge/test_process_limit.py
       - name: The workflow whose answer job lies still copies the real one, and the goal check keeps the same separation
         run: python3 judge/test_wiring.py
+
+  process-limit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # setup.sh gives the control group this limit, where a check has 4096.
+      PG_PIDS_MAX: "12"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the goal template at its pinned commit
+        run: |
+          set -euo pipefail
+          git init -q goal
+          git -C goal fetch -q --depth 1 "https://github.com/${TEMPLATE_REPOSITORY}.git" "$TEMPLATE_COMMIT"
+          git -C goal checkout -q FETCH_HEAD
+          test "$(git -C goal rev-parse HEAD)" = "$TEMPLATE_COMMIT"
+      - name: Install the goal's Lean release, let the sandbox start, and make the control group with its low limit
+        run: bash judge/setup.sh goal
+      - name: An honest answer whose build the limit on processes stops is refused for the limit
+        run: |
+          set -euo pipefail
+          test "$(cat "$PG_CGROUP/pids.max")" = "12"
+          before="$(tr '\n' ' ' < "$PG_CGROUP/pids.events")"
+          python3 judge/judge.py answer --goal goal --problem xor2_le_4 --kind proof --answer goal/Proofs/xor2_le_4.lean --out "$RUNNER_TEMP/answer"
+          echo "the group's count of processes it refused, before: ${before}after: $(tr '\n' ' ' < "$PG_CGROUP/pids.events")"
+          python3 -c '
+          import json, sys
+          r = json.load(open(sys.argv[1])); print(r["state"], r.get("reason_code"), "|", r.get("message"))
+          good = (r["state"], r.get("reason_code")) == ("rejected", "resource_limit") and "processes" in r.get("message", "")
+          # The machine was sound before the answer and after it, so this is a rejection and no fault.
+          sound = r["controls"]["good"][0] == "accepted" and r["controls_after"]["good"][0] == "accepted"
+          sys.exit(0 if good and sound else "an answer that met the limit on processes must be a rejection, resource_limit, with the controls passing")
+          ' "$RUNNER_TEMP/answer/answer.json"
 
   goal-check:
     runs-on: ubuntu-24.04

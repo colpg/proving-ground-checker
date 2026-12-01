@@ -194,6 +194,13 @@ def oom_kills():
     except (OSError, AttributeError): return None
 
 
+def process_refusals():
+    """How many times the control group's limit on processes has refused a new process or thread, or None without
+    a group. The kernel counts them on the line `max` of the group's pids.events."""
+    try: return int(re.search(r"^max (\d+)$", open(os.path.join(CGROUP, "pids.events")).read(), re.M).group(1))
+    except (OSError, AttributeError): return None
+
+
 def memory_peak():
     """The most memory the control group has held at one time since setup.sh made it, in bytes. None without a
     group, or where the kernel does not keep the figure. A job makes its group once and runs the answer's build, or
@@ -488,16 +495,22 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
     if bad: return no(*bad)
     path = os.path.join(goal, p["answer_path"]); kept = open(path, "rb").read() if restore and os.path.exists(path) else None
     os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "wb").write(raw)
-    exp = os.path.join(out, "solution.ndjson"); killed = oom_kills()
+    exp = os.path.join(out, "solution.ndjson"); killed = oom_kills(); turned_away = process_refusals()
     disk = lambda: "the disk" if shutil.disk_usage(goal).free < disk_margin else None
     size = lambda: disk() or ("the size of the export" if os.path.exists(exp) and os.path.getsize(exp) > MAX_EXPORT else None)
     over = lambda why, tail: no("resource_limit", "the answer used more of %s than a check allows" % why, tail)
+    # A build that the limit on processes stopped ends with whatever Lean says when it cannot start a thread: an
+    # exit code, an abort, or nothing. Read as a file that does not build, that tells a prover to mend a sound file.
+    # So a step that failed while the group refused a process is read as the limit. One that succeeded is not.
+    crowded = lambda: turned_away is not None and process_refusals() != turned_away
+    full = lambda tail: no("resource_limit", "the answer ran more processes and threads at one time than a check allows", tail)
     late = lambda tail: no("timeout", "the answer was not built and exported inside the time budget of %d seconds" % budget, tail)
     try:
         rc, o, e, _ = in_sandbox(["lake", "build", p["solution_module"]], goal, budget, watch=disk); text = o + e
         if rc is None: return late(text)
         if isinstance(rc, str): return over(rc, text)
         if killed is not None and oom_kills() != killed: return over("the memory", text)
+        if rc != 0 and crowded(): return full(text)
         if rc != 0: return no("build_failed", whole_error(text, "the answer does not build"), text)
         rc, _, e2, _ = export(goal, p["solution_module"], p, exp, timeout=max(1, budget - (time.time() - t0)), watch=size)
         if rc != 0:
@@ -505,6 +518,7 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
             if rc is None: return late(e2)
             if isinstance(rc, str): return over(rc, e2)
             if killed is not None and oom_kills() != killed: return over("the memory", e2)
+            if crowded(): return full(e2)
             if ("Constant %s not found" % p["theorem"]) in e2: return no("theorem_missing", "the answer does not declare %s" % p["theorem"], e2)
             return no("export_failed", "the answer built, and what it built could not be exported", e2)
         return dict(rep, state="exported", export_bytes=os.path.getsize(exp), seconds=round(time.time() - t0, 1), log_tail=text[-4000:])
