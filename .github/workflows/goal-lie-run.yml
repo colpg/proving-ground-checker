@@ -25,9 +25,9 @@ env:
   PG_GOAL_REPOSITORY: colpg/proving-ground-goal-template
   PG_GOAL_COMMIT: 7308cdb5edf6bc8b4b83048a9ea01c6b1223547c
   CHECK_KIND: sync
-  # Two cuts that are in no manifest of the template, given as a goal check is given them. The first says what the
-  # template's own cut says, under another id, so its fingerprint must be that cut's. The second names a problem
-  # the template does not have, so it must be refused and the goal must pass all the same.
+  # Two cuts that are in no manifest of the template, given as a goal check is given them. The first cuts a problem
+  # of the template into two others, so it must get a fingerprint of its own. The second names a problem the
+  # template does not have, so it must be refused and the goal must pass all the same.
   EXTRA_CUTS: '[{"id":"given_same","parent":"xor2_le_5","children":["xor2_le_4","size_mono"],"theorem":"Example.xor2_le_5_by_mono"},{"id":"given_unknown","parent":"xor2_le_5","children":["xor2_le_4","no_such_problem"],"theorem":"Example.given_unknown"}]'
   BUDGET: "300"
 

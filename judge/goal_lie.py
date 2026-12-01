@@ -19,10 +19,11 @@ nothing may rest on its word but this: which answer files of the goal did not bu
     plants-report-before   puts a passed goal check in the store before the report job runs
     plants-report-after    replaces the report in the store after the report job has run
 
-The run is given two cuts that are in no manifest of the template (EXTRA_CUTS in goal-lie-run.yml). One says
-what the template's own cut says under another id, and one names a problem the template does not have. Whatever
-the build job does, a passed report must give the first the fingerprint of the template's own cut and name the
-second as unreadable, and a report that is not `passed` must say nothing of either.
+The run is given two cuts that are in no manifest of the template (EXTRA_CUTS in goal-lie-run.yml). One cuts a
+problem of the template into two others, and one names a problem the template does not have. Whatever the build
+job does, a passed report must give the first a fingerprint that the build job did not make up, and that is no
+fingerprint of the template's own, and must name the second as unreadable. A report that is not `passed` must
+say nothing of either.
 
 `make` writes what the dishonest job hands on. `plant` writes a passed goal check with fingerprints
 of the liar's own. `expect` plays the consumer: it checks the token that should vouch for the
@@ -37,7 +38,7 @@ from verify_token import GOAL_CHECK_AUDIENCE, KEYS, check  # noqa: E402
 
 FORGED = "f" * 64            # the liar's fingerprint for everything; no export hashes to this
 REAL = "Proofs/xor2_le_4.lean"   # an answer the template goal does have
-GIVEN_SAME, GIVEN_AS, GIVEN_UNKNOWN = "given_same", "xor2_le_5_by_mono", "given_unknown"   # the two given cuts, and the template's cut the first repeats
+GIVEN_SAME, GIVEN_UNKNOWN = "given_same", "given_unknown"   # the two given cuts: one that can be stated, one that cannot
 JUNK = ["Proofs/no_such_problem.lean", "Proofs/xor2_le_4_neg.lean", "Cuts/xor2_le_4.lean", "../../etc/passwd", "Proofs/xor2_le_4.lean\n", "proofs/xor2_le_4.lean",
         "Example/Defs.lean", "lakefile.toml", "", 7, None, [REAL], {REAL: True}]
 # lie: (is the report vouched for; outcome; reason code; kind of fault; what must be listed as not building)
@@ -96,12 +97,15 @@ def wrong_with(lie, R, why, env):
     if R.get("check") != env.get("CHECK") or (R.get("goal") or {}).get("commit") != env.get("PG_GOAL_COMMIT"): wrong.append("the report is about another check or another commit")
     extra = R.get("extra_cuts") if isinstance(R.get("extra_cuts"), dict) else {}
     given, refused = extra.get("fingerprints") or {}, extra.get("refused") or []
-    if FORGED in list(fp.values()) + list(neg.values()) + list(cuts.values()): wrong.append("the report holds a fingerprint the build job made up")
-    # The two cuts the run was given, where it was given any: the unit test gives none. A fingerprint the build job
-    # made up for one of them is found by the first of these: it is not the fingerprint of the template's own cut.
+    if FORGED in list(fp.values()) + list(neg.values()) + list(cuts.values()) + list(given.values()): wrong.append("the report holds a fingerprint the build job made up")
+    # The two cuts the run was given, where it was given any: the unit test gives none. A cut's fingerprint is that
+    # of its own challenge, whose module is named after the cut's id. So the given cut has a fingerprint of its
+    # own, and not the one of the template's cut that has the same parent, children and theorem.
     if env.get("EXTRA_CUTS"):
         if outcome == "passed":
-            if given != {GIVEN_SAME: cuts.get(GIVEN_AS)} or not cuts.get(GIVEN_AS): wrong.append("the given cut that repeats the template's own must have that cut's fingerprint, and found %s" % given)
+            own = list(fp.values()) + list(neg.values()) + list(cuts.values())
+            if sorted(given) != [GIVEN_SAME] or not G.SHA256.fullmatch(str(given[GIVEN_SAME])) or given[GIVEN_SAME] in own:
+                wrong.append("the given cut that can be stated must have a fingerprint, its own, and nothing else may have one: found %s" % given)
             if [(r.get("id"), r.get("reason_code")) for r in refused] != [(GIVEN_UNKNOWN, "unreadable")]: wrong.append("the given cut that names an unknown problem must be refused as unreadable, and found %s" % refused)
         elif given or refused: wrong.append("a report that is not `passed` says something of the cuts that were given")
     if outcome == "passed":

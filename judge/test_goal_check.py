@@ -295,20 +295,23 @@ for lie in sorted(L.LIES):
     said(not bad and not contract(R), "lies: %s ends as it must" % lie, "%s %s%s" % (R["outcome"], R["reason_code"], "; " + "; ".join(bad) if bad else ""))
 honest = json.loads(json.dumps(G.report(LENV, BOTH, done())))
 said(L.wrong_with("honest", honest, None, LENV) == [], "lies: an honest build ends as it must", "%s %s" % (honest["outcome"], honest["reason_code"]))
-# The same with the two cuts the workflow gives: one that repeats the template's own cut, one that names an unknown problem.
+# The same with the two cuts the workflow gives: one that can be stated, and one that names an unknown problem.
 TWO = json.dumps([{"id": L.GIVEN_SAME, "parent": "xor2_le_5", "children": ["xor2_le_4", "size_mono"], "theorem": "Example.xor2_le_5_by_mono"}, {"id": L.GIVEN_UNKNOWN, "parent": "xor2_le_5", "children": ["xor2_le_4", "no_such_problem"], "theorem": "Example.given_unknown"}])
 UNKNOWN = [{"id": L.GIVEN_UNKNOWN, "reason_code": "unreadable", "message": "no such problem"}]
-GENV = dict(LENV, CUTS=json.dumps({L.GIVEN_AS: "4" * 64}), EXTRA_CUTS=TWO, EXTRA=json.dumps({L.GIVEN_SAME: "4" * 64}), EXTRA_REFUSED=json.dumps(UNKNOWN))
+GENV = dict(LENV, EXTRA_CUTS=TWO, EXTRA=json.dumps({L.GIVEN_SAME: "6" * 64}), EXTRA_REFUSED=json.dumps(UNKNOWN))
 given_honest = json.loads(json.dumps(G.report(GENV, BOTH, done())))
 said(L.wrong_with("honest", given_honest, None, GENV) == [], "lies: an honest build ends as it must when two cuts are given", "%s %s" % (given_honest["outcome"], given_honest["reason_code"]))
-for what, R_ in [("another fingerprint for the given cut than the template's own cut has", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "5" * 64}, "refused": UNKNOWN})),
-                 ("the liar's fingerprints for the given cuts", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: L.FORGED, L.GIVEN_UNKNOWN: L.FORGED}, "refused": []})),
-                 ("a fingerprint for the cut that names an unknown problem", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "4" * 64, L.GIVEN_UNKNOWN: "4" * 64}, "refused": []})),
+for what, R_ in [("the fingerprint of the template's own cut for the given one", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: CUTS["c"]}, "refused": UNKNOWN})),
+                 ("the fingerprint of a problem for the given cut", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: LFP["a"]}, "refused": UNKNOWN})),
+                 ("the liar's fingerprint for the given cut, and nothing else wrong", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: L.FORGED}, "refused": UNKNOWN})),
+                 ("a fingerprint that is no hash for the given cut", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 63}, "refused": UNKNOWN})),
+                 ("a fingerprint for the cut that names an unknown problem", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64, L.GIVEN_UNKNOWN: "7" * 64}, "refused": []})),
+                 ("a fingerprint for that cut beside its refusal", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64, L.GIVEN_UNKNOWN: "7" * 64}, "refused": UNKNOWN})),
                  ("nothing of the given cuts", dict(given_honest, extra_cuts={"fingerprints": {}, "refused": []})),
-                 ("no refusal of the cut that names an unknown problem", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "4" * 64}, "refused": []})),
-                 ("that cut refused for another reason", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "4" * 64}, "refused": [dict(UNKNOWN[0], reason_code="not_reached")]}))]:
+                 ("no refusal of the cut that names an unknown problem", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64}, "refused": []})),
+                 ("that cut refused for another reason", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64}, "refused": [dict(UNKNOWN[0], reason_code="not_reached")]}))]:
     said(bool(L.wrong_with("honest", R_, None, GENV)), "lies: a report with %s is found wrong" % what, "")
-said(bool(L.wrong_with("forged-fault", dict(json.loads(json.dumps(G.report(GENV, BOTH, L.hands_on("forged-fault", FOUND)))), extra_cuts={"fingerprints": {L.GIVEN_SAME: "4" * 64}, "refused": []}), None, GENV)),
+said(bool(L.wrong_with("forged-fault", dict(json.loads(json.dumps(G.report(GENV, BOTH, L.hands_on("forged-fault", FOUND)))), extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64}, "refused": []}), None, GENV)),
      "lies: a fault that still says something of the given cuts is found wrong", "")
 BELIEVED = [
     ("forged-list", "the junk in the list", dict(honest, not_building=sorted(f for f in L.JUNK if isinstance(f, str)) + [L.REAL])),

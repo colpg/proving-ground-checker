@@ -10,10 +10,12 @@ Runs a goal check's steps for real, on one machine, on copies of a goal whose an
   - an answer that has been replaced by one that does not build is the one file listed;
   - a statement that no longer exists fails the goal, and no fingerprint is given;
   - a goal that still holds its answers is not touched by the fingerprints step;
-  - a cut that is given beside the goal's own, and says what a cut of the goal's says under another
-    id, gets that cut's fingerprint; with its children in another order it gets a different one;
-    one that names a problem the goal does not have, or stands under the id of a cut of the goal's
-    own, is refused by name; and the goal passes with the same fingerprints of its own throughout;
+  - a cut that is given beside the goal's own gets the fingerprint it would have as a cut of the
+    goal's own under the same id, which is what lets a goal take such a cut into its repository
+    without making its answer stale; under another id, with its children in another order or
+    under another theorem's name it gets a different one; one that names a problem the goal does
+    not have, or stands under the id of a cut of the goal's own, is refused by name; and the goal
+    passes with the same fingerprints of its own throughout;
   - the report made from each of these says so.
 
 With --in-place it works in the goal directory itself and makes no copy. That is for a goal with
@@ -108,7 +110,13 @@ if len(T["children"]) < 2 or T["children"] == T["children"][::-1]: sys.exit("thi
 GIVEN = G.read_extra_cuts(json.dumps(GIVEN))
 F4 = G.fingerprints(copy(bare=True), 3000, GIVEN); X4 = F4["extra_cut_fingerprints"]; no4 = {r["id"]: r["reason_code"] for r in F4["extra_cuts_refused"]}
 said(F4["state"] == "passed" and all(F4[m] == F[m] for m in G.MAPS), "given cuts: the goal passes, with the fingerprints of its own that it has without them", "%s | %s" % (F4["state"], F4["message"]))
-said(X4.get("given_same") == F["cut_fingerprints"][found["cuts"][0]], "given cuts: one that says what the goal's own cut says has that cut's fingerprint", str(X4.get("given_same"))[:16])
+# The same cut written into a copy of the goal as a cut of its own, under the given cut's id: one challenge, one fingerprint.
+taken = copy(bare=True)
+open(os.path.join(taken, "proving-ground", "cuts", "given_same.toml"), "w", encoding="utf-8").write('id = "given_same"\nparent = %s\nchildren = %s\ntheorem = %s\n' % tuple(json.dumps(T[k]) for k in ("parent", "children", "theorem")))
+as_own = judge.make_challenge(taken, "given_same", "cut", os.path.join(tmp, "c%d" % n))["fingerprint"]
+said(X4.get("given_same") == as_own, "given cuts: one has the fingerprint it would have as a cut of the goal's own under the same id", as_own[:16])
+# A challenge's export names its module, and the module is named after the id. So the same cut under another id is another challenge.
+said(X4.get("given_same") and X4["given_same"] != F["cut_fingerprints"][found["cuts"][0]], "given cuts: and not the one of the goal's own cut that says the same under another id", str(X4.get("given_same"))[:16])
 said(X4.get("given_turned") and X4["given_turned"] != X4.get("given_same"), "given cuts: with its children in another order it has a different one", str(X4.get("given_turned"))[:16])
 said(X4.get("given_other_name") and X4["given_other_name"] not in (X4.get("given_same"), X4.get("given_turned")), "given cuts: under another theorem's name it has a different one again", str(X4.get("given_other_name"))[:16])
 said(no4 == {"given_unknown": "unreadable", found["cuts"][0]: "unreadable"} and sorted(X4) == ["given_other_name", "given_same", "given_turned"], "given cuts: an unknown child, and the id of a cut of the goal's own, are refused by name", str(no4))
