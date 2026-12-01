@@ -35,6 +35,26 @@ MISMATCH = "uncaught exception: at Proofs.x: (kernel) declaration type mismatch"
 TWO_NO = ["accepts", "rejected", "rejected", "accepts", "accepts", "accepts"]
 NANODA_NO = ["accepts", "accepts", "rejected", "accepts", "accepts", "accepts"]
 err = lambda *lines: "\n".join(lines) + "\n"
+# The error output of a second real run: Lean's judge with its six checkers on the maintainer's machine, 2026-11-30,
+# on a theorem that evaluates a loop of 5,905 steps. Both Lean runs and nanoda accepted. lean4lean stopped as above,
+# and con-leche and con-ron ran out of the fuel they give one declaration. The lines are as the judge printed them.
+REAL_THREE = ('WARNING: Sandbox disabled, this run is not trustworthy.\n'
+              'uncaught exception: at Super.trial7._proof_1_1: (kernel) deterministic timeout\n'
+              'con-leche: 1 inductive blocks modelled in-process: Lean.Syntax (30 generated records, checked by the fold as declarations and not counted as records of the file)\n'
+              'con-leche: 2 declarations hoisted ahead of the pinned Nat operations they ground: Nat.mul._f, Nat.mul\n'
+              'con-leche: internal error: fuel exhausted: defeq loop [at theorem Super.trial7._proof_1_1, fold position 368] (--verified) t=27.6s\n'
+              'con-ron: 1 inductive blocks modelled in-process: Lean.Syntax (30 generated records, checked by the fold as declarations and not counted as records of the file)\n'
+              'con-ron: 2 declarations hoisted ahead of the pinned Nat operations they ground: Nat.mul._f, Nat.mul\n'
+              'con-ron: error: fuel exhausted: defeq loop [at thm Super.trial7._proof_1_1, fold position 368] (--verified) t=13.753s\n'
+              'error: lean4lean exited with 1\n')
+L4L, HOIST = REAL_THREE.split("\n")[1], "con-%s: 2 declarations hoisted ahead of the pinned Nat operations they ground: Nat.mul._f, Nat.mul"
+FUEL_L, FUEL_R = REAL_THREE.split("\n")[4], REAL_THREE.split("\n")[7]
+assert FUEL_L.startswith("con-leche: internal error: fuel exhausted") and FUEL_R.startswith("con-ron: error: fuel exhausted") and L4L.endswith("deterministic timeout")
+THREE_NO = ["accepts", "rejected", "accepts", "rejected", "rejected", "accepts"]
+LECHE_NO = ["accepts", "accepts", "accepts", "rejected", "accepts", "accepts"]
+RON_NO = ["accepts", "accepts", "accepts", "accepts", "rejected", "accepts"]
+L4L_LECHE_NO = ["accepts", "rejected", "accepts", "rejected", "accepts", "accepts"]
+NOTES_L, NOTES_R = (NOTE % "leche", HOIST % "leche"), (NOTE % "ron", HOIST % "ron")
 CASES = [
     ("every checker accepts", 0, out(ALL), "", ("accepted", "accepted")),
     ("every checker rejects", 1, out(NONE, closing=False), E, ("rejected", "checker_rejected")),
@@ -56,6 +76,28 @@ CASES = [
     ("lean4lean at its limit and a second checker refusing", 1, out(TWO_NO, closing=False), err(LIMIT, EXIT, "error: nanoda exited with 1"), ("rejected", "checkers_disagree")),
     ("every checker refuses, one of them at its limit", 1, out(NONE, closing=False), err(LIMIT, EXIT), ("rejected", "checker_rejected")),
     ("the limit line, yet every checker accepts", 0, out(ALL), err(LIMIT), ("accepted", "accepted")),
+    # Two more checkers have a limit of their own, and say so in one line after their notes.
+    ("the real error output of three checkers at their limits", 1, out(THREE_NO, closing=False), REAL_THREE, ("rejected", "checker_limit")),
+    ("con-leche alone out of fuel, put together from the real lines", 1, out(LECHE_NO, closing=False), err(*NOTES_L, FUEL_L, *NOTES_R), ("rejected", "checker_limit")),
+    ("con-ron alone out of fuel, put together from the real lines", 1, out(RON_NO, closing=False), err(*NOTES_L, *NOTES_R, FUEL_R), ("rejected", "checker_limit")),
+    ("con-leche out of fuel, with the judge's line that it exited", 1, out(LECHE_NO, closing=False), err(*NOTES_L, FUEL_L, *NOTES_R, "error: con-leche exited with 1"), ("rejected", "checker_limit")),
+    # The same narrowness as before: every line accounted for, each in its checker's place.
+    ("con-leche refuses, and says nothing but its notes", 1, out(LECHE_NO, closing=False), err(*NOTES_L, *NOTES_R), ("rejected", "checkers_disagree")),
+    ("con-leche refuses, and the fuel line is con-ron's", 1, out(LECHE_NO, closing=False), err(*NOTES_L, FUEL_R), ("rejected", "checkers_disagree")),
+    ("con-leche's fuel line, but con-leche accepted and lean4lean refused", 1, out(ONE_NO, closing=False), err(L4L, *NOTES_L, FUEL_L, *NOTES_R, EXIT), ("rejected", "checkers_disagree")),
+    ("two fuel lines from con-leche", 1, out(LECHE_NO, closing=False), err(*NOTES_L, FUEL_L, FUEL_L, *NOTES_R), ("rejected", "checkers_disagree")),
+    ("con-leche's fuel line, then an error of con-leche's", 1, out(LECHE_NO, closing=False), err(*NOTES_L, FUEL_L, "con-leche: error: declaration type mismatch [at theorem X.x]"), ("rejected", "checkers_disagree")),
+    ("an error of con-leche's, then its fuel line", 1, out(LECHE_NO, closing=False), err(*NOTES_L, "con-leche: error: declaration type mismatch [at theorem X.x]", FUEL_L), ("rejected", "checkers_disagree")),
+    ("a name with a line break turns con-leche's error into a fuel line and a rest", 1, out(LECHE_NO, closing=False),
+     err(*NOTES_L, "con-leche: internal error: fuel exhausted: defeq loop [at theorem a, fold position 1] (--verified) t=1s", "b: declaration type mismatch]"), ("rejected", "checkers_disagree")),
+    ("con-leche's fuel line with more on the same line", 1, out(LECHE_NO, closing=False), err(*NOTES_L, FUEL_L + " and a type mismatch"), ("rejected", "checkers_disagree")),
+    ("con-leche's notes after its fuel line", 1, out(LECHE_NO, closing=False), err(FUEL_L, *NOTES_L), ("rejected", "checkers_disagree")),
+    ("lean4lean's limit line after con-leche's lines, out of its place", 1, out(L4L_LECHE_NO, closing=False), err(*NOTES_L, FUEL_L, L4L, EXIT), ("rejected", "checkers_disagree")),
+    ("con-ron's notes before con-leche's", 1, out(LECHE_NO, closing=False), err(*NOTES_R, *NOTES_L, FUEL_L), ("rejected", "checkers_disagree")),
+    ("a note in con-leche's words under another checker's name", 1, out(LECHE_NO, closing=False), err(*NOTES_L, FUEL_L, "nanoda: 2 declarations hoisted ahead of the pinned Nat operations they ground: Nat.mul"), ("rejected", "checkers_disagree")),
+    ("a note after the judge's exit line", 1, out(ONE_NO, closing=False), err(LIMIT, EXIT, NOTE % "leche"), ("rejected", "checkers_disagree")),
+    ("every checker refuses, three of them at their limits", 1, out(NONE, closing=False), REAL_THREE, ("rejected", "checker_rejected")),
+    ("three checkers at their limits, yet every checker accepts", 0, out(ALL), REAL_THREE, ("accepted", "accepted")),
     # The comparison's refusals: the first line of the error output, in the judge's fixed words.
     ("a different statement", 1, "", "error: Challenge and solution theorem statement do not match: 'X.x'\n", ("rejected", "statement_mismatch")),
     ("a changed definition", 1, "", "error: Const does not match between challenge and target 'X.x.Statement'\n", ("rejected", "definition_mismatch")),
@@ -90,6 +132,13 @@ said = read_strict(1, out(ONE_NO, closing=False), REAL_238, TH)[2]
 for label, good in (("the limit's message names the checker and the limit", said.startswith("lean4lean (deterministic timeout) stopped at a limit of its own")),
                     ("  and the five that accepted", said.endswith("accepted by Lean paranoid, nanoda, con-leche, con-ron, Lean default")),
                     ("  and no name from the answer", "FourCircuit" not in said and "ck218" not in said)):
+    wrong += not good
+    print("%-5s message: %s" % ("ok" if good else "WRONG", label))
+
+said3 = read_strict(1, out(THREE_NO, closing=False), REAL_THREE, TH)[2]
+for label, good in (("three limits: each checker with its limit", said3.startswith("lean4lean (deterministic timeout), con-leche (fuel exhausted), con-ron (fuel exhausted) each stopped at a limit of its own")),
+                    ("  and the three that accepted", said3.endswith("accepted by Lean paranoid, nanoda, Lean default")),
+                    ("  and no name from the answer", "trial7" not in said3 and "Super" not in said3 and "fold position" not in said3)):
     wrong += not good
     print("%-5s message: %s" % ("ok" if good else "WRONG", label))
 
