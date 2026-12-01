@@ -86,7 +86,8 @@ same("goal check: only the report job may ask for an identity token", may_ask(go
 same("goal check: the report job's permissions are the verdict job's", gr.get("permissions"), cv.get("permissions"))
 same("goal check: the report job waits for both jobs, and runs however they ended", (sorted(gr.get("needs") or []), gr.get("if")), (["build", "fingerprints"], "${{ always() }}"))
 FROM = {"STATE": "state", "REASON": "reason_code", "MESSAGE": "message", "LEAN": "lean", "FAILED": "failed_challenges",
-        "FINGERPRINTS": "fingerprints", "NEGATIONS": "negation_fingerprints", "CUTS": "cut_fingerprints"}
+        "FINGERPRINTS": "fingerprints", "NEGATIONS": "negation_fingerprints", "CUTS": "cut_fingerprints",
+        "EXTRA": "extra_cut_fingerprints", "EXTRA_REFUSED": "extra_cuts_refused"}
 same("goal check: what the report job believes comes from the fingerprints job's outputs", {k: (gr.get("env") or {}).get(k) for k in FROM}, {k: "${{ needs.fingerprints.outputs.%s }}" % v for k, v in FROM.items()})
 same("  and the fingerprints job gives each of them", sorted(gf.get("outputs") or {}), sorted(FROM.values()))
 same("  and the build job gives no output at all", gb.get("outputs", {}), {})
@@ -107,6 +108,14 @@ same("goal check: the report and its token are uploaded as the verdict and its t
 same("  and that upload replaces what is there", up(gr, "goal-check").get("overwrite"), True)
 same("goal check: the action that uploads the report, by its commit", act(gr, "goal-check"), act(cv, "verdict"))
 same("goal check: every job matches the inputs against their patterns first", [names(j)[1] for j in (gf, gb, gr)], ["Match every input against its pattern"] * 3)
+# The cuts that are given reach every job as one environment variable, and the report job reads the input itself
+# to know which cuts it must hear about: so it is set for the whole workflow, from the input and nothing else.
+same("goal check: the cuts that are given reach every job from the input", (goal.get("env") or {}).get("EXTRA_CUTS"), "${{ inputs.extra_cuts }}")
+same("  and no job sets them for itself", [k for j in (gf, gb, gr) for k in (j.get("env") or {}) if k == "EXTRA_CUTS"], [])
+same("check: a cut that is given reaches every job from the three inputs", {k: (check.get("env") or {}).get(k) for k in ("CUT_PARENT", "CUT_CHILDREN", "CUT_THEOREM")},
+     {"CUT_PARENT": "${{ inputs.cut_parent }}", "CUT_CHILDREN": "${{ inputs.cut_children }}", "CUT_THEOREM": "${{ inputs.cut_theorem }}"})
+CUT_OPTIONS = '--cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM"'
+same("  and the challenge job and the answer job both hand them to the judge", [CUT_OPTIONS in str(step(check["jobs"][j], s).get("run")) for j, s in (("challenge", "Build the challenge"), ("answer", "Run the controls, build"))], [True, True])
 
 
 # ---- goal-lie-run.yml still copies goal-check.yml where the goal-lies test rests on it ----

@@ -50,6 +50,90 @@
    "what": "A cut whose implication is `sorry`."
   },
   {
+   "file": "given cut: the goal's own answer",
+   "goal_file": "Cuts/xor2_le_5_by_mono.lean",
+   "problem": "given_same",
+   "kind": "cut",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_le_4",
+     "size_mono"
+    ],
+    "theorem": "Example.xor2_le_5_by_mono"
+   },
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "The template's own cut, judged as a cut that is in no manifest: under another id, given by its parent, its children and its theorem's name."
+  },
+  {
+   "file": "given cut: children turned round",
+   "goal_file": "Cuts/xor2_le_5_by_mono.lean",
+   "problem": "given_turned",
+   "kind": "cut",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "size_mono",
+     "xor2_le_4"
+    ],
+    "theorem": "Example.xor2_le_5_by_mono"
+   },
+   "outcome": "rejected",
+   "reason_code": "statement_mismatch",
+   "what": "The same answer for a given cut whose children are in the other order: the hypotheses of the answer are not the challenge's."
+  },
+  {
+   "file": "given cut: another parent",
+   "goal_file": "Cuts/xor2_le_5_by_mono.lean",
+   "problem": "given_other_parent",
+   "kind": "cut",
+   "cut": {
+    "parent": "xor2_le_4",
+    "children": [
+     "xor2_le_5",
+     "size_mono"
+    ],
+    "theorem": "Example.xor2_le_5_by_mono"
+   },
+   "outcome": "rejected",
+   "reason_code": "statement_mismatch",
+   "what": "The same answer for a given cut of another problem: it proves another conclusion than the challenge's."
+  },
+  {
+   "file": "given cut: another theorem's name",
+   "goal_file": "Cuts/xor2_le_5_by_mono.lean",
+   "problem": "given_other_name",
+   "kind": "cut",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_le_4",
+     "size_mono"
+    ],
+    "theorem": "Example.xor2_le_5_given"
+   },
+   "outcome": "rejected",
+   "reason_code": "theorem_missing",
+   "what": "The same answer for a given cut whose theorem has another name: the answer holds no theorem of that name."
+  },
+  {
+   "file": "cut_with_sorry.lean",
+   "problem": "given_sorry",
+   "kind": "cut",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_le_4",
+     "size_mono"
+    ],
+    "theorem": "Example.xor2_le_5_by_mono"
+   },
+   "outcome": "rejected",
+   "reason_code": "illegal_axiom",
+   "what": "A given cut whose implication is `sorry`."
+  },
+  {
    "file": "uses_outside_sorry.lean",
    "problem": "outside_easy",
    "kind": "proof",

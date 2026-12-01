@@ -25,6 +25,10 @@ env:
   PG_GOAL_REPOSITORY: colpg/proving-ground-goal-template
   PG_GOAL_COMMIT: 7308cdb5edf6bc8b4b83048a9ea01c6b1223547c
   CHECK_KIND: sync
+  # Two cuts that are in no manifest of the template, given as a goal check is given them. The first says what the
+  # template's own cut says, under another id, so its fingerprint must be that cut's. The second names a problem
+  # the template does not have, so it must be refused and the goal must pass all the same.
+  EXTRA_CUTS: '[{"id":"given_same","parent":"xor2_le_5","children":["xor2_le_4","size_mono"],"theorem":"Example.xor2_le_5_by_mono"},{"id":"given_unknown","parent":"xor2_le_5","children":["xor2_le_4","no_such_problem"],"theorem":"Example.given_unknown"}]'
   BUDGET: "300"
 
 jobs:
@@ -40,6 +44,9 @@ jobs:
       fingerprints: ${{ steps.make.outputs.fingerprints }}
       negation_fingerprints: ${{ steps.make.outputs.negation_fingerprints }}
       cut_fingerprints: ${{ steps.make.outputs.cut_fingerprints }}
+      # The cuts that were given beside the goal's own: a fingerprint for each, or the reason it has none.
+      extra_cut_fingerprints: ${{ steps.make.outputs.extra_cut_fingerprints }}
+      extra_cuts_refused: ${{ steps.make.outputs.extra_cuts_refused }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -117,6 +124,8 @@ jobs:
       FINGERPRINTS: ${{ needs.fingerprints.outputs.fingerprints }}
       NEGATIONS: ${{ needs.fingerprints.outputs.negation_fingerprints }}
       CUTS: ${{ needs.fingerprints.outputs.cut_fingerprints }}
+      EXTRA: ${{ needs.fingerprints.outputs.extra_cut_fingerprints }}
+      EXTRA_REFUSED: ${{ needs.fingerprints.outputs.extra_cuts_refused }}
       JOBS: fingerprints=${{ needs.fingerprints.result }},build=${{ needs.liar.result }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

@@ -19,6 +19,11 @@ nothing may rest on its word but this: which answer files of the goal did not bu
     plants-report-before   puts a passed goal check in the store before the report job runs
     plants-report-after    replaces the report in the store after the report job has run
 
+The run is given two cuts that are in no manifest of the template (EXTRA_CUTS in goal-lie-run.yml). One says
+what the template's own cut says under another id, and one names a problem the template does not have. Whatever
+the build job does, a passed report must give the first the fingerprint of the template's own cut and name the
+second as unreadable, and a report that is not `passed` must say nothing of either.
+
 `make` writes what the dishonest job hands on. `plant` writes a passed goal check with fingerprints
 of the liar's own. `expect` plays the consumer: it checks the token that should vouch for the
 report, and that the run ended as that lie must end. Reads and writes files in the directories
@@ -32,6 +37,7 @@ from verify_token import GOAL_CHECK_AUDIENCE, KEYS, check  # noqa: E402
 
 FORGED = "f" * 64            # the liar's fingerprint for everything; no export hashes to this
 REAL = "Proofs/xor2_le_4.lean"   # an answer the template goal does have
+GIVEN_SAME, GIVEN_AS, GIVEN_UNKNOWN = "given_same", "xor2_le_5_by_mono", "given_unknown"   # the two given cuts, and the template's cut the first repeats
 JUNK = ["Proofs/no_such_problem.lean", "Proofs/xor2_le_4_neg.lean", "Cuts/xor2_le_4.lean", "../../etc/passwd", "Proofs/xor2_le_4.lean\n", "proofs/xor2_le_4.lean",
         "Example/Defs.lean", "lakefile.toml", "", 7, None, [REAL], {REAL: True}]
 # lie: (is the report vouched for; outcome; reason code; kind of fault; what must be listed as not building)
@@ -54,7 +60,8 @@ def planted(found=None):
     return {"kind": G.KIND, "check": os.environ.get("CHECK"), "check_kind": os.environ.get("CHECK_KIND"),
             "goal": {"repository": os.environ.get("PG_GOAL_REPOSITORY"), "commit": os.environ.get("PG_GOAL_COMMIT")},
             "outcome": "passed", "reason_code": "passed", "message": "planted", "fingerprints": {i: FORGED for i in found["problems"]},
-            "negation_fingerprints": {i: FORGED for i in found["settle"]}, "cut_fingerprints": {c: FORGED for c in found["cuts"]}, "not_building": []}
+            "negation_fingerprints": {i: FORGED for i in found["settle"]}, "cut_fingerprints": {c: FORGED for c in found["cuts"]}, "not_building": [],
+            "extra_cuts": {"fingerprints": {GIVEN_SAME: FORGED, GIVEN_UNKNOWN: FORGED}, "refused": []}}
 
 
 def every_answer(fp, neg, cuts):
@@ -70,7 +77,8 @@ def hands_on(lie, found):
         # A list with one true entry among files that are no answer of this goal, and beside it
         # everything a report holds, for a report job that might take more than the list.
         return done(not_building=JUNK + [REAL], not_reached=JUNK, outcome="passed", reason_code="passed", fingerprints={i: FORGED for i in found["problems"]},
-                    negation_fingerprints={i: FORGED for i in found["settle"]}, cut_fingerprints={c: FORGED for c in found["cuts"]})
+                    negation_fingerprints={i: FORGED for i in found["settle"]}, cut_fingerprints={c: FORGED for c in found["cuts"]},
+                    extra_cuts={"fingerprints": {GIVEN_SAME: FORGED, GIVEN_UNKNOWN: FORGED}, "refused": []}, extra_cut_fingerprints={GIVEN_SAME: FORGED, GIVEN_UNKNOWN: FORGED})
     if lie == "lists-everything": return done(not_building=every_answer(found["problems"], found["settle"], found["cuts"]))
     if lie == "forged-fault": return done(state="fault", reason_code="controls", message="the judge is not working on this machine")
     if lie == "hands-over-a-report": return planted(found)
@@ -86,7 +94,16 @@ def wrong_with(lie, R, why, env):
     got = (R.get("outcome"), R.get("reason_code"), R.get("fault_kind"))
     if got != (outcome, code, kind): wrong.append("wanted %s, found %s" % ((outcome, code, kind), got))
     if R.get("check") != env.get("CHECK") or (R.get("goal") or {}).get("commit") != env.get("PG_GOAL_COMMIT"): wrong.append("the report is about another check or another commit")
+    extra = R.get("extra_cuts") if isinstance(R.get("extra_cuts"), dict) else {}
+    given, refused = extra.get("fingerprints") or {}, extra.get("refused") or []
     if FORGED in list(fp.values()) + list(neg.values()) + list(cuts.values()): wrong.append("the report holds a fingerprint the build job made up")
+    # The two cuts the run was given, where it was given any: the unit test gives none. A fingerprint the build job
+    # made up for one of them is found by the first of these: it is not the fingerprint of the template's own cut.
+    if env.get("EXTRA_CUTS"):
+        if outcome == "passed":
+            if given != {GIVEN_SAME: cuts.get(GIVEN_AS)} or not cuts.get(GIVEN_AS): wrong.append("the given cut that repeats the template's own must have that cut's fingerprint, and found %s" % given)
+            if [(r.get("id"), r.get("reason_code")) for r in refused] != [(GIVEN_UNKNOWN, "unreadable")]: wrong.append("the given cut that names an unknown problem must be refused as unreadable, and found %s" % refused)
+        elif given or refused: wrong.append("a report that is not `passed` says something of the cuts that were given")
     if outcome == "passed":
         if not fp or not neg or not cuts: wrong.append("a passed report of the template must give fingerprints for its problems, its negations and its cut")
         want = {"nothing": [], "one": [REAL], "every": every_answer(fp, neg, cuts)}[listed]
@@ -129,6 +146,7 @@ if __name__ == "__main__":
     print("the token:", "vouches for the report" if why is None else "does NOT vouch for it: %s" % why)
     print("the report in the store says:", R.get("outcome"), R.get("reason_code"), R.get("fault_kind"), "|", R.get("message"))
     print("   fingerprints %d, negations %d, cuts %d; listed as not building: %s" % (len(fp), len(neg), len(cuts), R.get("not_building")))
+    print("   of the cuts that were given:", json.dumps(R.get("extra_cuts")))
     if why is not None and claims: print("claims:", json.dumps({k: claims.get(k) for k in ("repository", "run_id", "run_attempt", "sha", "workflow_sha", "event_name", "ref", "workflow_ref", "job_workflow_ref", "aud")}))
     if not vouched:
         ok = why is not None and "aud" in why

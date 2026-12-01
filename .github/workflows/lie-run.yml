@@ -25,6 +25,10 @@ env:
   PG_GOAL_COMMIT: 7308cdb5edf6bc8b4b83048a9ea01c6b1223547c
   PROBLEM: xor2_le_4
   ANSWER_KIND: proof
+  # No cut is given here. The challenge step is the check workflow's own line, which names these.
+  CUT_PARENT: ""
+  CUT_CHILDREN: ""
+  CUT_THEOREM: ""
   BUDGET: "300"
 
 jobs:
@@ -47,7 +51,7 @@ jobs:
         run: bash judge/deps.sh goal
       - name: Build the challenge and export it
         id: make
-        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --out "$RUNNER_TEMP/challenge"
+        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --out "$RUNNER_TEMP/challenge"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: challenge-${{ inputs.lie }}

@@ -13,6 +13,17 @@ set -euo pipefail
 [[ "${ANSWER_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "answer_sha256"; exit 2; }
 [[ "${BUDGET:-}" =~ ^[1-9][0-9]{1,3}$ ]] || { echo "budget_seconds"; exit 2; }
 [ "$BUDGET" -ge 60 ] && [ "$BUDGET" -le 1500 ] || { echo "budget_seconds"; exit 2; }
+# A cut that is in no manifest of the goal is given by three inputs, all of them or none, and only with a cut.
+# What they may hold is read by the judge's own reader, the one the plan uses.
+JUDGE="$(cd "$(dirname "$0")" && pwd)" python3 -c '
+import os, sys
+sys.path.insert(0, os.environ["JUDGE"])
+import judge
+given = [os.environ.get(n, "") for n in ("CUT_PARENT", "CUT_CHILDREN", "CUT_THEOREM")]
+try: cut = judge.given_cut(*given)
+except AssertionError as e: sys.exit(str(e))
+if cut is not None and os.environ.get("ANSWER_KIND") != "cut": sys.exit("a cut is given, and the answer is not a cut")
+' || { echo "cut_parent, cut_children, cut_theorem"; exit 2; }
 HOSTS="$(cd "$(dirname "$0")/.." && pwd)/allowed-answer-hosts.txt" python3 -c '
 import os, sys, urllib.parse
 u = urllib.parse.urlsplit(os.environ.get("ANSWER_URL", ""))

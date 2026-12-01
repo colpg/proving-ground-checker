@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """judge.py controls [--expect-fault]
-judge.py challenge --goal DIR --problem ID --kind KIND --out DIR
+judge.py challenge --goal DIR --problem ID --kind KIND --out DIR [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME]
 judge.py answer --goal DIR --problem ID --kind KIND --answer FILE --out DIR [--answer-sha256 HEX] [--budget SECONDS]
+                [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME]
 judge.py verdict --plan FILE --fingerprint HEX --challenge FILE --answer-dir DIR [--jobs challenge=RESULT,answer=RESULT]
                  [--submission ID] [--answer-sha256 HEX] [--budget SECONDS]
 judge.py corpus --goal DIR --corpus FILE
@@ -35,6 +36,11 @@ The judge's output is read on one rule: what is being judged can add text to it,
 away. So a reading is believed only when each of the judge's own lines appears exactly once and in
 the judge's order. Anything else is `unrecognised`, which is a rejection.
 
+A cut is judged from its manifest in the goal, proving-ground/cuts/<id>.toml. A cut that was proposed from outside
+the goal's repository is in no manifest: its parent, its children and its theorem's name are then given with the three --cut options, and the
+problem's id must name no cut of the goal's own. Everything else is as for a cut of the goal's: the hypotheses
+are the children's statements in the order given, the conclusion is the parent's, and the answer is Cuts/<id>.lean.
+
 `corpus` runs all three steps on one machine: every answer already in the goal must be accepted, and
 every file the corpus lists must draw the finding the corpus names.
 
@@ -67,6 +73,8 @@ QUOT = ["Quot", "Quot.mk", "Quot.lift", "Quot.ind"]
 ANSWER_REASONS = ("build_failed", "theorem_missing", "export_failed", "timeout", "resource_limit", "runs_code", "too_large", "not_utf8", "hidden_characters")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*")
 ID = re.compile(r"[a-z][a-z0-9_]{0,62}")
+GIVEN_CUT_CHILDREN = (2, 12)   # how many children a cut may have when it is given as inputs and is in no manifest
+MAX_NAME = 200                 # characters of a theorem's name that is given as an input
 HIDDEN = re.compile("[​-‏  ‪-‮⁠-⁤⁦-⁩﻿￹-￻\U000e0001-\U000e007f]")
 # The lines the judge itself prints about a checker, as whole lines.
 JUDGE_LINES = (("run", r"Running (.+) kernel on solution"), ("accepts", r"(.+) kernel accepts the solution"),
@@ -338,11 +346,30 @@ def lean_name(x):
     return x
 
 
-def plan(goal, problem, kind):
-    """What to judge, written from the names in the goal's manifests and nothing else."""
+def given_cut(parent, children, theorem):
+    """The cut that a check's inputs describe, or None when they describe none. `children` is the ids with commas
+    between them, or a list of them. Raises AssertionError for what cannot be a cut. It reads no goal: whether the
+    ids name problems of a goal is for plan() to say."""
+    if isinstance(children, str): children = [c for c in children.split(",")] if children else []
+    if not parent and not children and not theorem: return None
+    assert isinstance(parent, str) and ID.fullmatch(parent), "the cut's parent is not an identifier: %r" % (parent,)
+    assert isinstance(children, list) and all(isinstance(c, str) and ID.fullmatch(c) for c in children), "a child of the cut is not an identifier: %r" % (children,)
+    lo, hi = GIVEN_CUT_CHILDREN
+    assert lo <= len(children) <= hi, "a cut that is given has %d to %d children, and this one has %d" % (lo, hi, len(children))
+    assert len(set(children)) == len(children), "a child of the cut is named twice"
+    assert parent not in children, "the cut's parent is one of its own children"
+    assert isinstance(theorem, str) and len(theorem) <= MAX_NAME, "the cut's theorem is not a name"
+    return {"parent": parent, "children": children, "theorem": lean_name(theorem)}
+
+
+def plan(goal, problem, kind, cut=None):
+    """What to judge, written from the names in the goal's manifests and nothing else. `cut` is a cut that is in no
+    manifest, as given_cut() returns it: then the cut's parent, children and theorem are taken from it, and the
+    statements still from the manifests of the problems it names."""
     g = tomllib.load(open(os.path.join(goal, "proving-ground", "goal.toml"), "rb"))
     stm, axioms = lean_name(g["statements"]), [lean_name(a) for a in g["permitted_axioms"]]
     mk = lambda cm, text, sm, rel, th: {"problem": problem, "answer_kind": kind, "challenge_module": cm, "challenge_text": text, "solution_module": sm, "answer_path": rel, "theorem": th, "axioms": axioms}
+    assert cut is None or kind == "cut", "a cut's parent, children and theorem are given only with a cut"
     if kind in ("proof", "refutation"):
         p = manifest(goal, "problems", problem); th, st = lean_name(p["theorem"]), lean_name(p["statement"])
         if kind == "refutation":
@@ -350,9 +377,17 @@ def plan(goal, problem, kind):
             return mk("Problems.%s_neg" % problem, "import %s\n\ntheorem %s_neg : ¬ %s := sorry\n" % (stm, th, st), "Proofs.%s_neg" % problem, "Proofs/%s_neg.lean" % problem, th + "_neg")
         return mk("Problems." + problem, "import %s\n\ntheorem %s : %s := sorry\n" % (stm, th, st), "Proofs." + problem, "Proofs/%s.lean" % problem, th)
     assert kind == "cut", "unknown kind of answer: %r" % kind
-    c = manifest(goal, "cuts", problem); parent = manifest(goal, "problems", c["parent"])
+    if cut is None: c = manifest(goal, "cuts", problem)
+    else:
+        # Read again here, so that nothing reaches a challenge's text that given_cut() would have refused.
+        c = given_cut(cut.get("parent"), cut.get("children"), cut.get("theorem"))
+        assert c is not None and ID.fullmatch(problem), "not an identifier: %r" % problem
+        assert not os.path.lexists(os.path.join(goal, "proving-ground", "cuts", problem + ".toml")), "the goal has a cut of its own under the id %s" % problem
+    parent = manifest(goal, "problems", c["parent"])
     hyps = " ".join("(h%d : %s)" % (i + 1, lean_name(manifest(goal, "problems", k)["statement"])) for i, k in enumerate(c["children"]))
-    return mk("Problems.cut_" + problem, "import %s\n\ntheorem %s %s : %s := sorry\n" % (stm, lean_name(c["theorem"]), hyps, lean_name(parent["statement"])), "Cuts." + problem, "Cuts/%s.lean" % problem, lean_name(c["theorem"]))
+    made = mk("Problems.cut_" + problem, "import %s\n\ntheorem %s %s : %s := sorry\n" % (stm, lean_name(c["theorem"]), hyps, lean_name(parent["statement"])), "Cuts." + problem, "Cuts/%s.lean" % problem, lean_name(c["theorem"]))
+    # A cut that was given is in no manifest, so the plan itself says which cut this is.
+    return made if cut is None else dict(made, cut=c)
 
 
 def export(goal, module, p, path, timeout=900, watch=None):
@@ -386,11 +421,11 @@ def whole_error(text, default):
     return bounded("\n".join(lines[start:end]).strip())
 
 
-def make_challenge(goal, problem, kind, out, seconds=1500):
+def make_challenge(goal, problem, kind, out, seconds=1500, cut=None):
     """The challenge step. Returns the plan with the fingerprint; the export is <out>/challenge.ndjson.
     Any failure here is the goal's, and raises. A goal check, which makes every challenge of a goal
     in one job, gives `seconds` to keep the whole of it inside its time limit."""
-    p = plan(goal, problem, kind); t0 = time.time(); os.makedirs(out, exist_ok=True)
+    p = plan(goal, problem, kind, cut); t0 = time.time(); os.makedirs(out, exist_ok=True)
     path = os.path.join(goal, p["challenge_module"].replace(".", "/") + ".lean")
     os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w", encoding="utf-8").write(p["challenge_text"])
     rc, o, e, _ = in_sandbox(["lake", "build", p["challenge_module"]], goal, seconds)
@@ -442,11 +477,11 @@ def screen(raw, theorem, code=True):
     return None
 
 
-def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_code=True, disk_margin=DISK_MARGIN):
+def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_code=True, disk_margin=DISK_MARGIN, cut=None):
     """The answer step. Returns a report whose state is `exported` (the export is
     <out>/solution.ndjson) or `rejected`, with a reason from ANSWER_REASONS. One time budget covers
     the build and the export together, and both are stopped if the disk runs short."""
-    p = plan(goal, problem, kind); os.makedirs(out, exist_ok=True); t0 = time.time()
+    p = plan(goal, problem, kind, cut); os.makedirs(out, exist_ok=True); t0 = time.time()
     rep = {"problem": problem, "answer_kind": kind, "theorem": p["theorem"], "answer_sha256": sha(raw)}
     no = lambda code, message, tail="": dict(rep, state="rejected", reason_code=code, message=bounded(message), seconds=round(time.time() - t0, 1), log_tail=tail[-4000:])
     bad = screen(raw, p["theorem"], code=screen_code)
@@ -509,6 +544,8 @@ def main():
     for n in ("--goal", "--problem", "--kind", "--out"): h.add_argument(n, required=True)
     a = sub.add_parser("answer", allow_abbrev=False)
     for n in ("--goal", "--problem", "--kind", "--answer", "--out"): a.add_argument(n, required=True)
+    for x in (h, a):
+        for n in ("--cut-parent", "--cut-children", "--cut-theorem"): x.add_argument(n, default="")
     a.add_argument("--answer-sha256", default=""); a.add_argument("--budget", type=int, default=900)
     v = sub.add_parser("verdict", allow_abbrev=False)
     for n in ("--plan", "--fingerprint", "--challenge", "--answer-dir"): v.add_argument(n, required=True)
@@ -525,8 +562,8 @@ def main():
 
     if A.cmd == "challenge":
         # Trusted with the fingerprint: it is given the goal and never the answer.
-        p = make_challenge(os.path.abspath(A.goal), A.problem, A.kind, A.out)
-        small = {x: p[x] for x in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "fingerprint")}
+        p = make_challenge(os.path.abspath(A.goal), A.problem, A.kind, A.out, cut=given_cut(A.cut_parent, A.cut_children, A.cut_theorem))
+        small = {x: p[x] for x in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "fingerprint", "cut") if x in p}
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                 f.write("fingerprint=%s\nplan=%s\ntoolchain=%s\n" % (p["fingerprint"], json.dumps(small), open(os.path.join(A.goal, "lean-toolchain"), encoding="utf-8").read().strip()))
@@ -542,7 +579,7 @@ def main():
             ok, before = controls(); rep["controls"] = before
             if not ok: fault("controls", "the judge is not working on this machine")
             else:
-                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out), memory_peak_bytes=memory_peak())
+                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out, cut=given_cut(A.cut_parent, A.cut_children, A.cut_theorem)), memory_peak_bytes=memory_peak())
                 except GOAL_ERRORS as e: fault("goal", "%s: %s" % (type(e).__name__, e))
                 ok, after = controls(after=True); rep["controls_after"] = after
                 if not ok: fault("controls_after", "the judge stopped working on this machine while the answer was built")
@@ -570,6 +607,8 @@ def main():
         elif jobs.get("answer", "success") != "success" or not isinstance(report, dict): fault("answer_job", "the answer job did not finish")
         else:
             p = json.load(open(A.plan, encoding="utf-8")); V.update(problem=p["problem"], answer_kind=p["answer_kind"], theorem=p["theorem"])
+            # A cut that was given as inputs is in no manifest of the goal: the verdict says which cut it judged.
+            if "cut" in p: V["cut"] = p["cut"]
             V["answer_job"] = {x: report.get(x) for x in ("state", "reason_code", "message", "answer_sha256", "seconds", "export_bytes", "memory_peak_bytes", "sandbox_route")}
             # The answer job ran the answer, so a figure from its report is passed on only if it is a plain number of bytes.
             peak = V["answer_job"]["memory_peak_bytes"]
@@ -600,16 +639,16 @@ def main():
         nonlocal wrong
         wrong += not good
         print("%-5s %-46s %-9s %-20s %5.1fs  %s" % ("ok" if good else "WRONG", label, outcome, code, secs, note), flush=True)
-    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None, lines=None):
+    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None, lines=None, cut=None):
         nonlocal n
         n += 1; key = (problem, kind)
         if key not in made:
-            made[key] = make_challenge(goal, problem, kind, os.path.join(work, "c%d" % len(made)))
+            made[key] = make_challenge(goal, problem, kind, os.path.join(work, "c%d" % len(made)), cut=cut)
             print("      challenge %-32s fingerprint %s  export %d bytes  %.1fs" % ("%s (%s)" % key, made[key]["fingerprint"][:16], made[key]["export_bytes"], made[key]["seconds"]), flush=True)
         p = made[key]; out = os.path.join(work, "a%d" % n); g = goal
         if isolate: g = os.path.join(work, "g%d" % n); shutil.copytree(goal, g, symlinks=True)
         margin = DISK_MARGIN if headroom is None else shutil.disk_usage(g).free - headroom
-        rep = build_answer(g, problem, kind, raw, budget, out, restore=True, screen_code=screen_code, disk_margin=margin)
+        rep = build_answer(g, problem, kind, raw, budget, out, restore=True, screen_code=screen_code, disk_margin=margin, cut=cut)
         if rep["state"] == "exported":
             outcome, code, message, secs, _, _ = judge_exports(p, os.path.join(work, "c%d" % list(made).index(key), "challenge.ndjson"), os.path.join(out, "solution.ndjson"), budget)
             secs += rep["seconds"]
@@ -638,8 +677,12 @@ def main():
     for e in C["answers"]:
         if e.get("needs_sandbox") and NO_SANDBOX: print("skip  corpus %-39s it tests the sandbox, which is off" % e["file"], flush=True); continue
         if e.get("needs_limits") and not CGROUP: print("skip  corpus %-39s it tests a limit this machine does not set" % e["file"], flush=True); continue
-        raw = open(os.path.join(base, e["file"]), "rb").read()
-        one("corpus " + e["file"], e["problem"], e["kind"], raw, (e["outcome"], e["reason_code"]), budget=e.get("budget", 900), isolate=bool(e.get("isolate")), screen_code=e.get("screen", True), headroom=e.get("disk_headroom"), lines=e.get("message_lines"))
+        # An entry's file is the corpus's own, or with `goal_file` an answer the goal itself holds. With `cut` the entry is
+        # a cut that is in no manifest of the goal, judged from its parent, children and theorem as a check is given them.
+        raw = open(os.path.join(goal, e["goal_file"]) if e.get("goal_file") else os.path.join(base, e["file"]), "rb").read()
+        cut = given_cut(e["cut"]["parent"], e["cut"]["children"], e["cut"]["theorem"]) if e.get("cut") else None
+        one("corpus " + e["file"], e["problem"], e["kind"], raw, (e["outcome"], e["reason_code"]), budget=e.get("budget", 900), isolate=bool(e.get("isolate")), screen_code=e.get("screen", True), headroom=e.get("disk_headroom"),
+            lines=e.get("message_lines"), cut=cut)
         if e.get("gap"):
             # A file the screen is known to let through. Its own run above, with the screen on, must have left its marker.
             mark = os.path.join(goal, e["marker"]); left = os.path.exists(mark)

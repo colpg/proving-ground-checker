@@ -10,6 +10,10 @@ Runs a goal check's steps for real, on one machine, on copies of a goal whose an
   - an answer that has been replaced by one that does not build is the one file listed;
   - a statement that no longer exists fails the goal, and no fingerprint is given;
   - a goal that still holds its answers is not touched by the fingerprints step;
+  - a cut that is given beside the goal's own, and says what a cut of the goal's says under another
+    id, gets that cut's fingerprint; with its children in another order it gets a different one;
+    one that names a problem the goal does not have, or stands under the id of a cut of the goal's
+    own, is refused by name; and the goal passes with the same fingerprints of its own throughout;
   - the report made from each of these says so.
 
 With --in-place it works in the goal directory itself and makes no copy. That is for a goal with
@@ -28,8 +32,9 @@ import goal_check as G, judge  # noqa: E402
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], allow_abbrev=False); ap.add_argument("--goal", required=True); ap.add_argument("--in-place", action="store_true")
 A = ap.parse_args(); SOURCE = os.path.abspath(A.goal); tmp = tempfile.mkdtemp(prefix="pg-goal-run-"); wrong = 0; n = 0
 ENV = {"CHECK": "selftest", "CHECK_KIND": "sync", "PG_GOAL_REPOSITORY": "colpg/proving-ground-goal-template", "PG_GOAL_COMMIT": "0" * 40}
-outputs = lambda F: dict(ENV, STATE=F["state"], REASON=F["reason_code"], MESSAGE=json.dumps(F["message"]), LEAN=json.dumps(F["lean"]), FAILED=json.dumps(F["failed_challenges"]),
-                         FINGERPRINTS=json.dumps(F["fingerprints"]), NEGATIONS=json.dumps(F["negation_fingerprints"]), CUTS=json.dumps(F["cut_fingerprints"]))
+outputs = lambda F, given=(): dict(ENV, STATE=F["state"], REASON=F["reason_code"], MESSAGE=json.dumps(F["message"]), LEAN=json.dumps(F["lean"]), FAILED=json.dumps(F["failed_challenges"]),
+                                   FINGERPRINTS=json.dumps(F["fingerprints"]), NEGATIONS=json.dumps(F["negation_fingerprints"]), CUTS=json.dumps(F["cut_fingerprints"]),
+                                   EXTRA_CUTS=json.dumps(list(given)) if given else "", EXTRA=json.dumps(F["extra_cut_fingerprints"]), EXTRA_REFUSED=json.dumps(F["extra_cuts_refused"]))
 BOTH = {"fingerprints": "success", "build": "success"}
 
 
@@ -94,6 +99,26 @@ open(path, "w", encoding="utf-8").write(text.replace('"%s"' % name, '"%s.NoSuchS
 F2 = G.fingerprints(gone, 3000)
 said((F2["state"], F2["reason_code"]) == ("failed", "challenge_does_not_build") and not any(F2[m] for m in G.MAPS) and F2["failed_challenges"] and F2["failed_challenges"][0]["id"] == first,
      "fingerprints: a statement that no longer exists fails the goal, with no fingerprint", "%s %s | %s" % (F2["state"], F2["reason_code"], F2["message"][:90]))
+
+# Cuts that are given beside the goal's own. The first says what the goal's first cut says, under another id.
+theirs = judge.manifest(SOURCE, "cuts", found["cuts"][0]); T = {k: theirs[k] for k in ("parent", "children", "theorem")}
+GIVEN = [dict(T, id="given_same"), dict(T, id="given_turned", children=T["children"][::-1]), dict(T, id="given_unknown", children=T["children"] + ["no_such_problem"]),
+         dict(T, id=found["cuts"][0]), dict(T, id="given_other_name", theorem=T["theorem"] + "_again")]
+if len(T["children"]) < 2 or T["children"] == T["children"][::-1]: sys.exit("this test needs a cut with two or more children")
+GIVEN = G.read_extra_cuts(json.dumps(GIVEN))
+F4 = G.fingerprints(copy(bare=True), 3000, GIVEN); X4 = F4["extra_cut_fingerprints"]; no4 = {r["id"]: r["reason_code"] for r in F4["extra_cuts_refused"]}
+said(F4["state"] == "passed" and all(F4[m] == F[m] for m in G.MAPS), "given cuts: the goal passes, with the fingerprints of its own that it has without them", "%s | %s" % (F4["state"], F4["message"]))
+said(X4.get("given_same") == F["cut_fingerprints"][found["cuts"][0]], "given cuts: one that says what the goal's own cut says has that cut's fingerprint", str(X4.get("given_same"))[:16])
+said(X4.get("given_turned") and X4["given_turned"] != X4.get("given_same"), "given cuts: with its children in another order it has a different one", str(X4.get("given_turned"))[:16])
+said(X4.get("given_other_name") and X4["given_other_name"] not in (X4.get("given_same"), X4.get("given_turned")), "given cuts: under another theorem's name it has a different one again", str(X4.get("given_other_name"))[:16])
+said(no4 == {"given_unknown": "unreadable", found["cuts"][0]: "unreadable"} and sorted(X4) == ["given_other_name", "given_same", "given_turned"], "given cuts: an unknown child, and the id of a cut of the goal's own, are refused by name", str(no4))
+# What the challenge job of a check does for the same given cut, in a copy of the goal with its answers.
+theirs4 = judge.make_challenge(copy(), "given_turned", "cut", os.path.join(tmp, "c%d" % n), cut=GIVEN[1])["fingerprint"]
+said(X4.get("given_turned") == theirs4, "given cuts: each has the hash a check's challenge job gives for it", theirs4[:16])
+R4 = G.report(outputs(F4, GIVEN), BOTH, B)
+said(R4["outcome"] == "passed" and R4["extra_cuts"] == {"fingerprints": X4, "refused": F4["extra_cuts_refused"]} and R4["fingerprints"] == F["fingerprints"], "report: passed, with what was found of the cuts that were given", "%d with a fingerprint, %d refused" % (len(X4), len(no4)))
+R4 = G.report(dict(outputs(F4, GIVEN), EXTRA=json.dumps({})), BOTH, B)
+said((R4["outcome"], R4["reason_code"]) == ("fault", "fingerprints_output"), "report: a fault when what was found of a given cut did not arrive", "%s %s" % (R4["outcome"], R4["reason_code"]))
 
 F3 = G.fingerprints(copy(), 3000)
 said((F3["state"], F3["reason_code"]) == ("fault", "answers_present"), "fingerprints: a goal that still holds its answers is not touched", "%s %s" % (F3["state"], F3["reason_code"]))
