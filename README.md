@@ -24,6 +24,24 @@ a time budget. It runs three jobs on three machines.
 | `answer` | The goal and the answer | Builds the answer inside a sandbox with no network, within the time budget, and exports it | The export, or the reason there is none |
 | `verdict` | The two exports, and nothing to build | Runs Lean's own judge, [`lake comparator --paranoid`](https://lean-lang.org/doc/reference/latest/ValidatingProofs/), on the two exports. It replays the proof through six checkers | `verdict.json`, and `verdict.jwt`, a token that vouches for it |
 
+**A cut that is in no manifest.** A cut of the goal's own is judged from its manifest,
+`proving-ground/cuts/<id>.toml`. A cut can also be judged that is in no file of the goal: one that
+was proposed from outside the goal's repository. For such a cut the workflow takes three more inputs: `cut_parent`, a
+problem's identifier; `cut_children`, 2 to 12 identifiers with commas between them, in the order
+of the theorem's hypotheses; and `cut_theorem`, a Lean name. They are given all three or not at
+all, only with `answer_kind: cut`, and `problem` is then the cut's own identifier. Everything else
+is as for a cut of the goal's: the hypotheses are the children's statements and the conclusion is
+the parent's, both from the goal's manifests, the answer is `Cuts/<id>.lean`, and the fingerprint
+is the cut challenge's. The verdict then says which cut it judged, in a field `cut` with the
+parent, the children and the theorem.
+
+Refused before any job goes on: one or two of the three without the rest, a child named twice, a
+child that is the parent, fewer than 2 or more than 12 children, an identifier or a theorem's name
+that is not one, and any of them beside a proof or a refutation. Refused once the goal is read,
+where the challenge is written: an identifier that names no problem of the goal, and a `problem`
+under which the goal holds a cut of its own. That second kind ends as an unknown `problem` does
+today, with the `challenge` job failed and the verdict a fault `challenge_job`.
+
 Only the `answer` job runs submitted code, and nothing it says in the answer's favour is
 believed. The `verdict` job runs none of the answer. It checks the challenge's export against the
 hash the `challenge` job gave out, and that hash travels as a job output, not through the store
@@ -305,6 +323,27 @@ either fails the outcome is a fault.
 The `fingerprints` job removes `Proofs/` and `Cuts/` before anything is installed. A statement
 that needed an answer in order to build would fail there, as it should.
 
+**Cuts that are given beside the goal's own.** A goal check takes one more input, `extra_cuts`: a
+JSON list of at most 200 cuts that are in no manifest of the goal, each
+`{"id": ..., "parent": ..., "children": [...], "theorem": ...}`, held to what a check's three
+inputs are held to. The `fingerprints` job makes the challenge of each after the goal's own,
+exactly as a check of that cut does, and the report says of every one of them one of two things
+under `extra_cuts`: its fingerprint, in `fingerprints`, or the reason it has none, in `refused`.
+A given cut whose fingerprint has changed has gone stale, as a cut of the goal's own does when a
+statement under it changes.
+
+| Reason in `refused` | Means |
+| --- | --- |
+| `unreadable` | The cut cannot be stated at this commit: it names a problem the goal does not have, or its identifier is now that of a cut of the goal's own |
+| `challenge_does_not_build` | Its challenge does not build or cannot be exported, for one because its theorem's name is taken |
+| `not_reached` | The time ran out before it. Nothing is known of it, and it can be asked again |
+
+None of these is the goal's doing, so none of them changes the outcome: a goal passes or fails on
+its own challenges alone, and a report that is not `passed` says nothing of the given cuts. The
+input's text is refused before any job goes on if it is not such a list, or names an identifier
+twice. `Cuts/<id>.lean` of a given cut counts as an answer file of the goal, so the `build` job's
+word that it does not build is listed like any other.
+
 ## Limits, stated plainly
 
 - A goal that needs Mathlib has its dependencies and Mathlib's published build cache fetched
@@ -334,6 +373,7 @@ that needed an answer in order to build would fail there, as it should.
   a challenge, with exports of 1 to 68 MB: ten challenges in 112 seconds, after a minute to fetch
   Mathlib's build cache. So ninety minutes cover about 450 challenges on such a goal, where a
   settle problem counts twice and a cut once. A larger goal fails with `challenges_out_of_time`.
+  Cuts that are given beside the goal's own are made in what is left of the ninety minutes.
 - An accepted finding means the statement was proved as stated. Whether a statement says what its
   source says is not something a machine can judge.
 - The judge rests on Lean's logic and on at least one of its checkers being correct. Two of the

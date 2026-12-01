@@ -71,12 +71,13 @@ real = (judge.controls, judge.make_challenge, judge.in_sandbox, judge.oom_kills)
 H = lambda ident, kind: ("%s/%s" % (ident, kind)).encode().hex().ljust(64, "0")[:64]
 
 
-def stand_in(controls=(True, True), fail=(), slow=0.0, oom=()):
-    """Controls that pass or fail before and after; challenges and answers that fail by name."""
+def stand_in(controls=(True, True), fail=(), slow=0.0, oom=(), slow_given=0.0):
+    """Controls that pass or fail before and after; challenges and answers that fail by name. `slow` is the
+    seconds every challenge takes, and `slow_given` the seconds the challenge of a cut that was given takes."""
     count = {"oom": 0}
     judge.controls = lambda after=False: (controls[1] if after else controls[0], {})
-    def make(goal_, ident, kind, out, seconds=1500):
-        if slow: G.time.sleep(slow)
+    def make(goal_, ident, kind, out, seconds=1500, cut=None):
+        if slow or (slow_given and cut is not None): G.time.sleep(slow or slow_given)
         assert (ident, kind) not in fail, "the challenge does not build (exit 1): stand-in"
         return {"fingerprint": H(ident, kind), "seconds": 0.0, "export_bytes": 1000}
     def build(cmd, goal_, timeout, stdout_to=None, watch=None):
@@ -124,6 +125,45 @@ try: F = quiet(G.fingerprints, bare, 600); stopped = False
 except KeyError: stopped = True
 said(stopped, "fingerprints: a mistake of the checker's own stops the step, and is not the goal's", "it raised" if stopped else "%s %s" % (F["state"], F["reason_code"]))
 
+# ---- cuts that are given beside the goal's own: each gets a fingerprint or a reason, and none can fail the goal ----
+three = goal(problems=(("a", "prove"), ("b", "settle"), ("d", "prove")))
+X = lambda i, parent="a", children=("b", "d"), theorem="G.x": {"id": i, "parent": parent, "children": list(children), "theorem": theorem}
+OWN = {"fingerprints": {"a": H("a", "proof"), "b": H("b", "proof"), "d": H("d", "proof")}, "negation_fingerprints": {"b": H("b", "refutation")}, "cut_fingerprints": {"c": H("c", "cut")}}
+own = lambda F: all(F[m] == OWN[m] for m in G.MAPS)
+why = lambda F: [(r["id"], r["reason_code"]) for r in F["extra_cuts_refused"]]
+stand_in(); F = quiet(G.fingerprints, three, 600, [X("x1"), X("x2", children=("d", "b"))])
+said(F["state"] == "passed" and own(F) and F["extra_cut_fingerprints"] == {"x1": H("x1", "cut"), "x2": H("x2", "cut")} and F["extra_cuts_refused"] == [], "given cuts: each gets a fingerprint, beside the goal's own",
+     "%s, %d given, %s" % (F["state"], len(F["extra_cut_fingerprints"]), F["message"][-48:]))
+stand_in(); F = quiet(G.fingerprints, three, 600, [])
+said(F["state"] == "passed" and own(F) and F["extra_cut_fingerprints"] == {} and F["extra_cuts_refused"] == [] and "given" not in F["message"], "given cuts: with none given, nothing is said of any", F["message"])
+for label, cuts_, fail_, want in [
+    ("one that names a child the goal does not have is unreadable", [X("x1", children=("b", "nope")), X("x2")], (), [("x1", "unreadable")]),
+    ("one that names a parent the goal does not have is unreadable", [X("x1", parent="nope"), X("x2")], (), [("x1", "unreadable")]),
+    ("one under the id of a cut of the goal's own is unreadable", [X("c"), X("x2")], (), [("c", "unreadable")]),
+    ("one whose challenge does not build is named so", [X("x1"), X("x2")], {("x1", "cut")}, [("x1", "challenge_does_not_build")]),
+]:
+    stand_in(fail=fail_); F = quiet(G.fingerprints, three, 600, cuts_)
+    said(F["state"] == "passed" and own(F) and why(F) == want and F["extra_cut_fingerprints"] == {"x2": H("x2", "cut")}, "given cuts: " + label, "%s; refused %s; fingerprints for %s" % (F["state"], why(F), sorted(F["extra_cut_fingerprints"])))
+# The first given cut takes 1.2 of the 2 seconds, and less than one is left for the second: it is not reached, and the goal has passed.
+stand_in(slow_given=1.2); F = quiet(G.fingerprints, three, 2, [X("x1"), X("x2")])
+said(F["state"] == "passed" and own(F) and why(F) == [("x2", "not_reached")] and F["extra_cut_fingerprints"] == {"x1": H("x1", "cut")}, "given cuts: one not reached inside the time is named so, and the goal has passed", "%s; %s" % (F["state"], why(F)))
+for label, kw, state in [("a goal that failed says nothing of them", dict(fail={("a", "proof")}), "failed"), ("a fault says nothing of them", dict(controls=(True, False)), "fault")]:
+    stand_in(**kw); F = quiet(G.fingerprints, three, 600, [X("x1"), X("x2", children=("b", "nope"))])
+    said(F["state"] == state and none(F) and F["extra_cut_fingerprints"] == {} and F["extra_cuts_refused"] == [], "given cuts: " + label, F["state"])
+# The reader of the input. Each of these must be refused before any job goes on.
+GIVEN_BAD = [("not JSON", "{"), ("not a list", "{}"), ("a cut that is no object", "[1]"), ("a field too many", json.dumps([dict(X("x1"), more=1)])), ("a field too few", json.dumps([{"id": "x1", "parent": "a", "children": ["b", "d"]}])),
+             ("an id that is no identifier", json.dumps([X("X 1")])), ("an id given twice", json.dumps([X("x1"), X("x1")])), ("one child", json.dumps([X("x1", children=("b",))])),
+             ("thirteen children", json.dumps([X("x1", children=["k%d" % i for i in range(13)])])), ("a child named twice", json.dumps([X("x1", children=("b", "b"))])),
+             ("a child that is the parent", json.dumps([X("x1", children=("a", "b"))])), ("children that are a string", json.dumps([dict(X("x1"), children="b,d")])),
+             ("a theorem that is more than a name", json.dumps([X("x1", theorem="G.x := sorry")])), ("a theorem with a line break", json.dumps([X("x1", theorem="G.x\ntheorem y")])),
+             ("a parent that is a number", json.dumps([dict(X("x1"), parent=7)])), ("more cuts than a check takes", json.dumps([X("x%d" % i) for i in range(G.MAX_EXTRA + 1)])),
+             ("a text longer than an input can be", " " * (G.MAX_EXTRA_TEXT + 1))]
+for label, text in GIVEN_BAD:
+    try: G.read_extra_cuts(text); refused_ = None
+    except AssertionError as e: refused_ = str(e)
+    said(refused_ is not None, "given cuts: the input is refused for " + label, (refused_ or "READ")[:60])
+said(G.read_extra_cuts("") == [] and G.read_extra_cuts(json.dumps([X("x1"), X("x2", children=["k%d" % i for i in range(12)])]))[1]["children"][11] == "k11", "given cuts: no input is no cut, and twelve children are read", "")
+
 full = goal(extra=[("Proofs/a.lean", "x"), ("Proofs/b_neg.lean", "x"), ("Cuts/c.lean", "x"), ("Proofs/README.md", "x"), ("Proofs/Odd Name.lean", "x"), ("Proofs/sub/deep.lean", "x")])
 stand_in(); B = quiet(G.plain_build, full, 60, 600)
 said(B["state"] == "done" and B["files"] == 3 and B["not_building"] == [] and B["not_reached"] == [], "build: only Proofs/<id>.lean and Cuts/<id>.lean are answer files", "%s, %d files" % (B["state"], B["files"]))
@@ -156,6 +196,11 @@ def contract(R):
     for m in ("fingerprints", "negation_fingerprints"):
         if not (isinstance(R.get(m), dict) and all(ID_.fullmatch(k) and isinstance(v, str) and SHA_.fullmatch(v) for k, v in R[m].items())): bad.append(m)
     if not (isinstance(R.get("not_building"), list) and all(isinstance(f, str) and re.fullmatch(r"(?:Proofs|Cuts)/[a-z][a-z0-9_]{0,66}\.lean", f) for f in R["not_building"])): bad.append("not_building")
+    x = R.get("extra_cuts")
+    if not (isinstance(x, dict) and sorted(x) == ["fingerprints", "refused"] and isinstance(x["fingerprints"], dict) and all(ID_.fullmatch(k) and isinstance(v, str) and SHA_.fullmatch(v) for k, v in x["fingerprints"].items())
+            and isinstance(x["refused"], list) and all(isinstance(r, dict) and sorted(r) == ["id", "message", "reason_code"] and ID_.fullmatch(r["id"]) and r["reason_code"] in ("unreadable", "challenge_does_not_build", "not_reached") for r in x["refused"])):
+        bad.append("extra_cuts")
+    elif R.get("outcome") != "passed" and (x["fingerprints"] or x["refused"]): bad.append("given cuts beside a finding that is not passed")
     if R.get("outcome") == "passed" and not R.get("fingerprints"): bad.append("passed without fingerprints")
     if R.get("outcome") != "passed" and (R.get("fingerprints") or R.get("negation_fingerprints") or R.get("not_building")): bad.append("fingerprints beside a finding that is not passed")
     return bad
@@ -207,6 +252,33 @@ said(R.get("failed_challenges") == [{"id": "a", "kind": "proof", "message": "unk
 R = G.report(ENV, BOTH, done())
 said(R["cut_fingerprints"] == CUTS and R["judge"] == {"lean": "Lean (version 4.36.0)"} and R["check"] == ENV["CHECK"] and R["goal"] == {"repository": ENV["PG_GOAL_REPOSITORY"], "commit": "c" * 40},
      "report:   it carries the check, the goal, the Lean release and the cuts' fingerprints", "")
+said(R["extra_cuts"] == {"fingerprints": {}, "refused": []}, "report:   and with no cut given, it says nothing of any", str(R["extra_cuts"]))
+# ---- the report, when cuts were given ----
+ASKED = json.dumps([X("x1"), X("x2")]); XFP = {"x1": "6" * 64}; XNO = [{"id": "x2", "reason_code": "unreadable", "message": "FileNotFoundError: no such problem"}]
+genv = lambda **kw: env(**dict(dict(EXTRA_CUTS=ASKED, EXTRA=json.dumps(XFP), EXTRA_REFUSED=json.dumps(XNO)), **kw))
+GIVEN_REPORT = [
+    ("one given cut with a fingerprint and one refused", genv(), done(), ("passed", "passed", None), []),
+    ("the build names a given cut's answer as not building", genv(), done(not_building=["Cuts/x1.lean", "Cuts/x2.lean", "Cuts/x3.lean"]), ("passed", "passed", None), ["Cuts/x1.lean", "Cuts/x2.lean"]),
+    ("cuts were given and nothing arrived about them", genv(EXTRA="", EXTRA_REFUSED=""), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a given cut is missing from what arrived", genv(EXTRA_REFUSED="[]"), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a fingerprint arrived for a cut that was not given", genv(EXTRA=json.dumps(dict(XFP, x3="7" * 64))), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a given cut arrived both with a fingerprint and refused", genv(EXTRA=json.dumps({"x1": "6" * 64, "x2": "7" * 64})), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a given cut's fingerprint is not a hash", genv(EXTRA=json.dumps({"x1": "6" * 63})), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a refusal with a reason of its own", genv(EXTRA_REFUSED=json.dumps([dict(XNO[0], reason_code="passed")])), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("a refusal with a field too many", genv(EXTRA_REFUSED=json.dumps([dict(XNO[0], fingerprint="7" * 64)])), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("the input itself cannot be read by the report job", genv(EXTRA_CUTS="[{"), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("fingerprints arrived for cuts though none was given", env(EXTRA=json.dumps(XFP)), done(), ("fault", "fingerprints_output", "machine"), []),
+    ("the goal failed, and cuts were given", genv(STATE="failed", REASON="challenge_does_not_build"), done(), ("failed", "challenge_does_not_build", None), []),
+]
+for label, e, build, want, listed in GIVEN_REPORT:
+    R = json.loads(json.dumps(G.report(e, BOTH, build)))
+    got = (R.get("outcome"), R.get("reason_code"), R.get("fault_kind")); bad = contract(R)
+    good = got == want and R.get("not_building") == listed and not bad and (R["extra_cuts"] == {"fingerprints": XFP, "refused": XNO} if want[0] == "passed" else R["extra_cuts"] == {"fingerprints": {}, "refused": []})
+    said(good, "report, given cuts: " + label, "%s %s%s%s" % (got[0], got[1], " [%s]" % got[2] if got[2] else "", "; BREAKS THE CONTRACT: %s" % bad if bad else ""))
+said(G.report(ENV, BOTH, done(not_building=["Cuts/x1.lean"]))["not_building"] == [], "report, given cuts:   a cut that was not given is no answer file of the goal", "")
+for label, change in [("a given cut's fingerprint beside `failed`", dict(outcome="failed", fingerprints={}, negation_fingerprints={}, not_building=[], extra_cuts={"fingerprints": XFP, "refused": []})),
+                      ("a refusal with a reason of its own", dict(extra_cuts={"fingerprints": {}, "refused": [dict(XNO[0], reason_code="because")]})), ("no word of the given cuts at all", dict(extra_cuts=None))]:
+    said(bool(contract(dict(G.report(genv(), BOTH, done()), **change))), "contract: it is not satisfied by " + label, "")
 # The control for the contract itself: each of these must be found wrong.
 for label, change in [("a fault kind beside `passed`", dict(fault_kind="machine")), ("a fault with no kind", dict(outcome="fault")), ("`passed` with no fingerprints", dict(fingerprints={})),
                       ("a file that is no answer file", dict(not_building=["Proofs/../x.lean"])), ("another kind of report", dict(kind="proving-ground.verdict.v2"))]:
@@ -223,6 +295,24 @@ for lie in sorted(L.LIES):
     said(not bad and not contract(R), "lies: %s ends as it must" % lie, "%s %s%s" % (R["outcome"], R["reason_code"], "; " + "; ".join(bad) if bad else ""))
 honest = json.loads(json.dumps(G.report(LENV, BOTH, done())))
 said(L.wrong_with("honest", honest, None, LENV) == [], "lies: an honest build ends as it must", "%s %s" % (honest["outcome"], honest["reason_code"]))
+# The same with the two cuts the workflow gives: one that can be stated, and one that names an unknown problem.
+TWO = json.dumps([{"id": L.GIVEN_SAME, "parent": "xor2_le_5", "children": ["xor2_le_4", "size_mono"], "theorem": "Example.xor2_le_5_by_mono"}, {"id": L.GIVEN_UNKNOWN, "parent": "xor2_le_5", "children": ["xor2_le_4", "no_such_problem"], "theorem": "Example.given_unknown"}])
+UNKNOWN = [{"id": L.GIVEN_UNKNOWN, "reason_code": "unreadable", "message": "no such problem"}]
+GENV = dict(LENV, EXTRA_CUTS=TWO, EXTRA=json.dumps({L.GIVEN_SAME: "6" * 64}), EXTRA_REFUSED=json.dumps(UNKNOWN))
+given_honest = json.loads(json.dumps(G.report(GENV, BOTH, done())))
+said(L.wrong_with("honest", given_honest, None, GENV) == [], "lies: an honest build ends as it must when two cuts are given", "%s %s" % (given_honest["outcome"], given_honest["reason_code"]))
+for what, R_ in [("the fingerprint of the template's own cut for the given one", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: CUTS["c"]}, "refused": UNKNOWN})),
+                 ("the fingerprint of a problem for the given cut", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: LFP["a"]}, "refused": UNKNOWN})),
+                 ("the liar's fingerprint for the given cut, and nothing else wrong", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: L.FORGED}, "refused": UNKNOWN})),
+                 ("a fingerprint that is no hash for the given cut", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 63}, "refused": UNKNOWN})),
+                 ("a fingerprint for the cut that names an unknown problem", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64, L.GIVEN_UNKNOWN: "7" * 64}, "refused": []})),
+                 ("a fingerprint for that cut beside its refusal", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64, L.GIVEN_UNKNOWN: "7" * 64}, "refused": UNKNOWN})),
+                 ("nothing of the given cuts", dict(given_honest, extra_cuts={"fingerprints": {}, "refused": []})),
+                 ("no refusal of the cut that names an unknown problem", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64}, "refused": []})),
+                 ("that cut refused for another reason", dict(given_honest, extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64}, "refused": [dict(UNKNOWN[0], reason_code="not_reached")]}))]:
+    said(bool(L.wrong_with("honest", R_, None, GENV)), "lies: a report with %s is found wrong" % what, "")
+said(bool(L.wrong_with("forged-fault", dict(json.loads(json.dumps(G.report(GENV, BOTH, L.hands_on("forged-fault", FOUND)))), extra_cuts={"fingerprints": {L.GIVEN_SAME: "6" * 64}, "refused": []}), None, GENV)),
+     "lies: a fault that still says something of the given cuts is found wrong", "")
 BELIEVED = [
     ("forged-list", "the junk in the list", dict(honest, not_building=sorted(f for f in L.JUNK if isinstance(f, str)) + [L.REAL])),
     ("forged-list", "nothing of the list, not even the true entry", honest),
@@ -241,6 +331,9 @@ said(bool(L.wrong_with("honest", honest, "the token's aud is another", LENV)), "
 # ---- the workflow's inputs ----
 GOOD = {"CHECK": ENV["CHECK"], "PG_GOAL_REPOSITORY": "colpg/proving-ground-goal-template", "PG_GOAL_COMMIT": "c" * 40, "CHECK_KIND": "sync", "BUDGET": "1500"}
 INPUTS = [("every input as The Colony sends it", {}, 0), ("a nightly check with the smallest budget", {"CHECK_KIND": "nightly", "BUDGET": "60"}, 0),
+          ("two cuts given beside the goal's own", {"EXTRA_CUTS": ASKED}, 0), ("an empty list of given cuts", {"EXTRA_CUTS": "[]"}, 0), ("given cuts that are no input at all", {"EXTRA_CUTS": ""}, 0),
+          ("given cuts that are not JSON", {"EXTRA_CUTS": "[{"}, 2), ("a given cut with one child", {"EXTRA_CUTS": json.dumps([X("x1", children=("b",))])}, 2),
+          ("a given cut whose theorem is a command", {"EXTRA_CUTS": json.dumps([X("x1", theorem="$(id)")])}, 2), ("a given cut whose id is a path", {"EXTRA_CUTS": json.dumps([X("../x")])}, 2),
           ("a check with a space in it", {"CHECK": "a b"}, 2), ("a check that is a command", {"CHECK": "$(id)"}, 2), ("no check", {"CHECK": ""}, 2),
           ("a repository with no owner", {"PG_GOAL_REPOSITORY": "goal"}, 2), ("a repository that is an address", {"PG_GOAL_REPOSITORY": "https://github.com/a/b"}, 2),
           ("a commit of 39 digits", {"PG_GOAL_COMMIT": "c" * 39}, 2), ("a commit that is a branch", {"PG_GOAL_COMMIT": "master"}, 2),

@@ -11,4 +11,12 @@ set -euo pipefail
 [[ "${CHECK_KIND:-}" =~ ^(sync|nightly)$ ]] || { echo "check_kind"; exit 2; }
 [[ "${BUDGET:-}" =~ ^[1-9][0-9]{1,3}$ ]] || { echo "budget_seconds"; exit 2; }
 [ "$BUDGET" -ge 60 ] && [ "$BUDGET" -le 1500 ] || { echo "budget_seconds"; exit 2; }
+# The cuts that are given beside the goal's own, if any: read by the reader the goal check itself uses.
+JUDGE="$(cd "$(dirname "$0")" && pwd)" python3 -c '
+import os, sys
+sys.path.insert(0, os.environ["JUDGE"])
+import goal_check
+try: goal_check.read_extra_cuts(os.environ.get("EXTRA_CUTS", ""))
+except AssertionError as e: sys.exit(str(e))
+' || { echo "extra_cuts"; exit 2; }
 echo "every input matches its pattern"

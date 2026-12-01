@@ -15,6 +15,11 @@
 # for one whose audience is the SHA-256 of verdict.json, and hands it on as verdict.jwt. A consumer
 # checks that token before it believes the verdict (judge/verify_token.py).
 #
+# A cut can be judged that is in no manifest of the goal: one that was proposed from outside the
+# goal's repository. Its parent, its children and its theorem's name then arrive as three more
+# inputs, and `problem` is its identifier, which must name no cut of the goal's own. The statements
+# still come from the goal's manifests.
+#
 # Started only by workflow_dispatch, never by a pull request, so the workflow and the judge that
 # run are those of the ref it was dispatched on. Every input is an identifier, a hash, an address
 # or a number. Each is matched against a pattern before it is used, and none is ever interpolated
@@ -51,6 +56,21 @@ on:
         required: true
         type: choice
         options: [proof, refutation, cut]
+      cut_parent:
+        description: For a cut that is in no manifest of the goal, the problem it cuts. Given with cut_children and cut_theorem, or not at all
+        required: false
+        default: ""
+        type: string
+      cut_children:
+        description: For such a cut, the problems it cuts its parent into, 2 to 12 identifiers with commas between them, in the order of the theorem's hypotheses
+        required: false
+        default: ""
+        type: string
+      cut_theorem:
+        description: For such a cut, the name of the theorem its answer proves, a Lean name
+        required: false
+        default: ""
+        type: string
       answer_url:
         description: Where to fetch the answer, an https address on an allowed host
         required: true
@@ -78,6 +98,9 @@ env:
   PG_GOAL_COMMIT: ${{ inputs.goal_commit }}
   PROBLEM: ${{ inputs.problem }}
   ANSWER_KIND: ${{ inputs.answer_kind }}
+  CUT_PARENT: ${{ inputs.cut_parent }}
+  CUT_CHILDREN: ${{ inputs.cut_children }}
+  CUT_THEOREM: ${{ inputs.cut_theorem }}
   ANSWER_URL: ${{ inputs.answer_url }}
   ANSWER_SHA256: ${{ inputs.answer_sha256 }}
   BUDGET: ${{ inputs.budget_seconds }}
@@ -106,7 +129,7 @@ jobs:
         run: bash judge/deps.sh goal
       - name: Build the challenge and export it
         id: make
-        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --out "$RUNNER_TEMP/challenge"
+        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --out "$RUNNER_TEMP/challenge"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: challenge
@@ -140,6 +163,7 @@ jobs:
       - name: Run the controls, build the answer in the sandbox, export it, run a control again
         run: |
           python3 judge/judge.py answer --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" \
+            --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" \
             --answer "$RUNNER_TEMP/answer.lean" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" --out "$RUNNER_TEMP/answer"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
