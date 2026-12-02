@@ -134,6 +134,442 @@
    "what": "A given cut whose implication is `sorry`."
   },
   {
+   "file": "trial: a library with a definition",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "A trial of a cut with one new child and one problem of the template: a library that holds a definition, statements that name the new child's statement, and the implication."
+  },
+  {
+   "file": "trial: that library, the screen off",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "The same trial with the form screen off.",
+   "screen": false
+  },
+  {
+   "file": "trial: a library with a notation",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_notation.lean",
+    "implication": "cut_trial/implication_trivial.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "runs_code",
+   "what": "The library also holds a `notation` command. The form screen refuses it in a library."
+  },
+  {
+   "file": "trial: that notation, the screen off",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_notation.lean",
+    "implication": "cut_trial/implication_trivial.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "challenge_altered",
+   "what": "The same trial with the form screen off.",
+   "screen": false
+  },
+  {
+   "file": "trial: a library with a macro",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_macro.lean",
+    "implication": "cut_trial/implication_trivial.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "runs_code",
+   "what": "The library also holds a `macro` command. The form screen refuses it."
+  },
+  {
+   "file": "trial: that macro, the screen off",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_macro.lean",
+    "implication": "cut_trial/implication_trivial.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "challenge_altered",
+   "what": "The same trial with the form screen off.",
+   "screen": false
+  },
+  {
+   "file": "trial: a library with macro_rules",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_macro_rules.lean",
+    "implication": "cut_trial/implication_true.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "runs_code",
+   "what": "The library also holds a `macro_rules` command. The form screen refuses it."
+  },
+  {
+   "file": "trial: those macro_rules, the screen off",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_macro_rules.lean",
+    "implication": "cut_trial/implication_true.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "challenge_altered",
+   "what": "The same trial with the form screen off.",
+   "screen": false
+  },
+  {
+   "file": "trial: the definition, and `trivial`",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication_trivial.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "build_failed",
+   "what": "The library with the definition alone, and an implication whose proof is `trivial`."
+  },
+  {
+   "file": "trial: an implication that is sorry",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication_sorry.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "illegal_axiom",
+   "what": "A trial whose implication is `sorry`."
+  },
+  {
+   "file": "trial: its children turned round",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "size_mono",
+     "xor2_circuit"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "statement_mismatch",
+   "what": "The first trial with its children in the other order: the hypotheses of the implication are not the challenge's."
+  },
+  {
+   "file": "trial: statements that do not build",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements_unknown_name.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "statements_do_not_build",
+   "what": "Statements that name a constant nothing declares."
+  },
+  {
+   "file": "trial: statements that import a proof",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements_import_proof.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "statements_do_not_build",
+   "what": "Statements that import an answer of the goal. A trial's goal holds no challenge and no answer, so they do not build."
+  },
+  {
+   "file": "trial: a new child the statements lack",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Other"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "statements_do_not_build",
+   "what": "The first trial, with a name for the new child's statement that its statements do not declare: the statements build, and the challenge that names them does not."
+  },
+  {
+   "file": "trial: statements with a notation",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements_notation.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "rejected",
+   "reason_code": "runs_code",
+   "what": "Statements that hold a `notation` command. The form screen refuses it in statements."
+  },
+  {
+   "file": "trial: those statements, the screen off",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements_notation.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication.lean"
+   },
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "The same trial with the form screen off: the trial's theorem has exactly the expected type in the challenge's export.",
+   "screen": false
+  },
+  {
+   "file": "trial: an implication with a notation",
+   "problem": "xor2_le_5_by_circuit",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_5",
+    "children": [
+     "xor2_circuit",
+     "size_mono"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_5_by_circuit",
+    "new_children": {
+     "xor2_circuit": "Example.xor2_circuit.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/statements.lean",
+    "library": "cut_trial/library_definition.lean",
+    "implication": "cut_trial/implication_notation.lean"
+   },
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "An implication that holds a `notation` command, which an answer may."
+  },
+  {
+   "file": "trial: one new child and no library",
+   "problem": "xor2_le_4_by_gates",
+   "kind": "cut_trial",
+   "cut": {
+    "parent": "xor2_le_4",
+    "children": [
+     "xor2_gates"
+    ],
+    "theorem": "ProvingGround.Cuts.xor2_le_4_by_gates",
+    "new_children": {
+     "xor2_gates": "Example.xor2_gates.Statement"
+    }
+   },
+   "bundle": {
+    "statements": "cut_trial/one_child_statements.lean",
+    "library": null,
+    "implication": "cut_trial/one_child_implication.lean"
+   },
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "A trial of a cut whose one child is new, with statements and no library."
+  },
+  {
    "file": "uses_outside_sorry.lean",
    "problem": "outside_easy",
    "kind": "proof",

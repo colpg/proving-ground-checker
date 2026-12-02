@@ -27,7 +27,7 @@ a time budget. It runs three jobs on three machines.
 **A cut that is in no manifest.** A cut of the goal's own is judged from its manifest,
 `proving-ground/cuts/<id>.toml`. A cut can also be judged that is in no file of the goal: one that
 was proposed from outside the goal's repository. For such a cut the workflow takes three more inputs: `cut_parent`, a
-problem's identifier; `cut_children`, 2 to 12 identifiers with commas between them, in the order
+problem's identifier; `cut_children`, 1 to 12 identifiers with commas between them, in the order
 of the theorem's hypotheses; and `cut_theorem`, a Lean name. They are given all three or not at
 all, only with `answer_kind: cut`, and `problem` is then the cut's own identifier. Everything else
 is as for a cut of the goal's: the hypotheses are the children's statements and the conclusion is
@@ -36,14 +36,83 @@ is the cut challenge's. The verdict then says which cut it judged, in a field `c
 parent, the children and the theorem.
 
 Refused before any job goes on: one or two of the three without the rest, a child named twice, a
-child that is the parent, fewer than 2 or more than 12 children, an identifier or a theorem's name
+child that is the parent, no child or more than 12 children, an identifier or a theorem's name
 that is not one, and any of them beside a proof or a refutation. Refused once the goal is read,
 where the challenge is written: an identifier that names no problem of the goal, and a `problem`
 under which the goal holds a cut of its own. That second kind ends as an unknown `problem` does
 today, with the `challenge` job failed and the verdict a fault `challenge_job`.
 
+**A trial of a cut proposal.** A cut can be proposed with children that are no problems of the goal
+yet. A trial judges such a proposal before anybody takes it into the goal. It admits nothing
+anywhere: its verdict is all there is, and once the goal holds the cut it is judged again as any
+cut is. A trial is a check with `answer_kind: cut_trial`, so its sandbox, its budget, its controls,
+its `verdict` job and its token are a check's.
+
+| Input | For a trial |
+| --- | --- |
+| `problem` | The cut's identifier. It names no cut of the goal |
+| `cut_parent` | A problem of the goal |
+| `cut_children` | 1 to 12 identifiers in the order of the hypotheses, each a problem of the goal or a key of `new_children` |
+| `new_children` | JSON, `{"<identifier>": "<Lean name of its statement>"}`: one child or more, each of them among `cut_children` and no problem of the goal |
+| `cut_theorem` | `ProvingGround.Cuts.<problem>`, and no other name |
+| `answer_url`, `answer_sha256` | The bundle, fetched as an answer is |
+
+The bundle is one JSON object with the proposal's three texts,
+`{"statements": "<Lean>", "library": "<Lean>" or null, "implication": "<Lean>"}`. It may be as
+large as one answer, and each text is held to that size by itself as well.
+
+The `challenge` job and the `answer` job each take `Problems/`, `Proofs/` and `Cuts/` out of their
+copy of the goal, and each then makes the trial's challenge, in the same way:
+
+1. The library and the statements go through the form screen.
+2. The cut's challenge is built without its new children, from the goal's manifests alone. That
+   is the control. Nothing of the proposal is in the goal yet, so if it fails the failure is the
+   goal's, and a fault. The goal's own statements in the cut, the parent's and those of the
+   children that are problems of the goal, are exported from it with all they reach.
+3. The library, if there is one, is written as `Cuts/<id>/Library.lean` and the statements as
+   `Cuts/<id>/Statements.lean`, beside where the implication goes, and each is built. So the
+   statements import `Cuts.<id>.Library` if they use the library. No statement can rest on a
+   challenge or on an answer: the goal holds none, and a text that imports one does not build.
+4. The challenge is built over them. It is the cut's challenge, it also imports
+   `Cuts.<id>.Statements`, and the hypothesis for a new child is the name `new_children` gives:
+   `theorem ProvingGround.Cuts.<id> (h1 : S1) ... (hn : Sn) : P := sorry`.
+5. The goal's own statements are exported again, from the challenge, and the two exports must be
+   the same bytes: in the trial's challenge those statements must be what they are in the goal
+   alone. If they are not, that is `challenge_altered`. Then the challenge is exported.
+
+For a trial the `challenge` job is therefore given the bundle as well as the goal, and builds the
+library and the statements in the sandbox. It takes nothing from the implication. The `answer` job
+goes on: it screens the implication, writes it as `Cuts/<id>.lean`, where it imports
+`Cuts.<id>.Statements`, and builds and exports it as a cut's. One budget covers all that the
+`answer` job builds.
+
+**The verdict of a trial rests on the challenge's export, and not on the challenge's text.** The
+`verdict` job reads the type of the trial's theorem from the export and requires it to be exactly
+`S1 → ... → Sn → P`: one hypothesis for each child in the order given, each of them and the
+conclusion a bare constant of the expected name, in a theorem that the export declares once. A
+name is compared part by part, and a constant that carries universe levels is not bare. Anything
+else is a rejection, `challenge_altered`, and Lean's judge is not asked. This holds with the form
+screen off. The names of the new children's statements are the run's inputs; the names of the
+goal's own statements are the ones the `challenge` job read from the goal's manifests.
+
+A proposal's own texts can stop the challenge from being made, and then the `challenge` job
+fails. For a trial that is not by itself a fault. The `answer` job makes the same challenge before
+it builds the implication, and names the reason: `statements_do_not_build`, or what the screen
+found. Its rejection is believed, as any rejection of its is. A `challenge` job that failed
+beside an `answer` job that rejected nothing is the fault `challenge_job`, as for any check.
+
+The verdict has `answer_kind: cut_trial`, the field `cut` with the parent, the children, the
+theorem and `new_children`, and the challenge's fingerprint when a challenge was made.
+
+Refused before any job goes on, beside what a cut that is given is refused for: a trial with no
+new child, a new child that is none of the cut's children, a statement's name that is not a Lean
+name, a theorem's name other than `ProvingGround.Cuts.<problem>`, a key given twice, and
+`new_children` beside any other kind of answer. Refused once the goal is read, as a fault
+`challenge_job`: a new child under the identifier of a problem of the goal.
+
 Only the `answer` job runs submitted code, and nothing it says in the answer's favour is
-believed. The `verdict` job runs none of the answer. It checks the challenge's export against the
+believed. (In a trial the `challenge` job builds the proposal's library and statements too.) The
+`verdict` job runs none of the answer. It checks the challenge's export against the
 hash the `challenge` job gave out, and that hash travels as a job output, not through the store
 of files that a job which ran the answer could reach.
 
@@ -120,7 +189,9 @@ Reasons for a rejection:
 | `export_failed` | It built, and what it built could not be exported | `answer` |
 | `timeout` | It did not finish inside the time budget, building or being checked | either |
 | `resource_limit` | It used more memory, more processes, more disk or a larger export than a check allows | either |
-| `runs_code` | The file would run code while it builds | The form screen, in `answer` |
+| `runs_code` | The file would run code while it builds. For the library and the statements of a trial also: it holds a command that defines notation | The form screen, in `answer` |
+| `statements_do_not_build` | In a trial: the library or the statements do not build, or the challenge does not build over them | `answer` |
+| `challenge_altered` | In a trial: the theorem does not have exactly the expected type in the challenge's export, the goal's own statements are not exported from the challenge as they are from the goal alone, or the challenge built and could not be exported | `verdict` for the type, and `answer` for the challenge it made itself |
 | `too_large`, `not_utf8`, `hidden_characters` | The form screen refused the file | `answer` |
 
 A reason from the `answer` job comes from a machine that ran the answer. It is believed because
@@ -187,6 +258,11 @@ The form screen therefore refuses a file that would run code while it builds, wi
 
 `judge/judge.py` has the lists.
 
+For the library and the statements of a trial the screen refuses one thing more, under the same
+reason: the commands that define notation, which are `notation`, `infix`, `infixl`, `infixr`,
+`prefix`, `postfix` and `binder_predicate`. An answer may hold them, and so may a trial's
+implication.
+
 **The screen is a speed bump, and for a goal with dependencies it is no more than that.** No list
 is complete for Lean:
 
@@ -229,6 +305,14 @@ implication is `sorry`. Some attack the checker and not the mathematics:
 - The limit on processes has a job of its own, `process-limit`: an honest answer of the template
   is built in a control group that allows twelve processes, where its build cannot run. That too
   must be `resource_limit`, with the controls passing before and after.
+- `corpus/cut_trial/` holds the texts of trials on the template: libraries, statements and
+  implications, which the corpus puts together into bundles. A sound trial must be accepted, and
+  so must one with a single new child and no library. A library or statements that hold a command
+  the screen refuses for them must be refused by the screen, and each such trial is judged again
+  with the screen off and must draw the finding the corpus names. Statements that do not build,
+  statements that import an answer of the goal, and a new child whose statement the statements do
+  not declare must each be `statements_do_not_build`. The job `trial` runs some of them through
+  the three commands of a check, as the check workflow calls them.
 
 The self-test judges every honest answer in the template, which must be accepted, and every corpus
 file. It does the same for a one-problem goal that needs Mathlib, in `fixtures/`. It runs the
@@ -374,6 +458,9 @@ word that it does not build is listed like any other.
   Mathlib's build cache. So ninety minutes cover about 450 challenges on such a goal, where a
   settle problem counts twice and a cut once. A larger goal fails with `challenges_out_of_time`.
   Cuts that are given beside the goal's own are made in what is left of the ninety minutes.
+- In a trial the `challenge` job builds a proposal's library and statements, in the sandbox. For
+  every other kind of answer that job builds nothing but the goal. So a trial's fingerprint and
+  its verdict rest on that sandbox as no other verdict does. A trial admits nothing.
 - An accepted finding means the statement was proved as stated. Whether a statement says what its
   source says is not something a machine can judge.
 - The judge rests on Lean's logic and on at least one of its checkers being correct. Two of the
@@ -389,6 +476,8 @@ python3 judge/test_screen.py         # the screen for files that run code
 python3 judge/test_verify_token.py   # the check of a verdict's token (needs openssl)
 python3 judge/test_deps.py           # the check of a goal's dependencies
 python3 judge/test_goal_check.py     # a goal check, for each way its jobs can end
+python3 judge/test_cut_trial.py      # a trial of a cut proposal, with stand-ins for the steps that build
+python3 judge/test_trial_run.py --goal <a checkout of the goal template>  # trials, through the three commands of a check
 python3 judge/test_goal_run.py --goal <a checkout of the goal template>   # a goal check's steps, for real
 python3 judge/test_wiring.py         # the wiring of the three workflows (needs PyYAML)
 ```

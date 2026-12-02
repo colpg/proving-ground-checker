@@ -20,6 +20,15 @@
 # inputs, and `problem` is its identifier, which must name no cut of the goal's own. The statements
 # still come from the goal's manifests.
 #
+# A trial (answer_kind cut_trial) judges such a cut when some of its children are no problems of the
+# goal yet. It admits nothing anywhere: its verdict is all there is. A fourth input, new_children,
+# names the statement of each new child, and the answer is a bundle with the proposal's library, its
+# statements and its implication. The challenge imports the statements, so for a trial the challenge
+# job is given the bundle too, and builds the library and the statements in the sandbox as the answer
+# job does. Both jobs first take every challenge and every answer out of their copy of the goal. The
+# verdict job reads the type of the trial's theorem from the challenge's export, and a trial whose
+# theorem does not have exactly the expected type there is rejected.
+#
 # Started only by workflow_dispatch, never by a pull request, so the workflow and the judge that
 # run are those of the ref it was dispatched on. Every input is an identifier, a hash, an address
 # or a number. Each is matched against a pattern before it is used, and none is ever interpolated
@@ -55,28 +64,33 @@ on:
         description: What the answer is
         required: true
         type: choice
-        options: [proof, refutation, cut]
+        options: [proof, refutation, cut, cut_trial]
       cut_parent:
         description: For a cut that is in no manifest of the goal, the problem it cuts. Given with cut_children and cut_theorem, or not at all
         required: false
         default: ""
         type: string
       cut_children:
-        description: For such a cut, the problems it cuts its parent into, 2 to 12 identifiers with commas between them, in the order of the theorem's hypotheses
+        description: For such a cut, the problems it cuts its parent into, 1 to 12 identifiers with commas between them, in the order of the theorem's hypotheses. For a trial, some of them are keys of new_children
         required: false
         default: ""
         type: string
       cut_theorem:
-        description: For such a cut, the name of the theorem its answer proves, a Lean name
+        description: For such a cut, the name of the theorem its answer proves, a Lean name. For a trial it is ProvingGround.Cuts.<problem>
+        required: false
+        default: ""
+        type: string
+      new_children:
+        description: For a trial only, the children that are no problems of the goal, as JSON, each with the Lean name of its statement, {"<identifier>":"<Lean name>"}
         required: false
         default: ""
         type: string
       answer_url:
-        description: Where to fetch the answer, an https address on an allowed host
+        description: Where to fetch the answer, an https address on an allowed host. For a trial, the bundle
         required: true
         type: string
       answer_sha256:
-        description: The SHA-256 of the answer, 64 hex digits
+        description: The SHA-256 of the answer, 64 hex digits. For a trial, of the bundle
         required: true
         type: string
       budget_seconds:
@@ -101,6 +115,7 @@ env:
   CUT_PARENT: ${{ inputs.cut_parent }}
   CUT_CHILDREN: ${{ inputs.cut_children }}
   CUT_THEOREM: ${{ inputs.cut_theorem }}
+  NEW_CHILDREN: ${{ inputs.new_children }}
   ANSWER_URL: ${{ inputs.answer_url }}
   ANSWER_SHA256: ${{ inputs.answer_sha256 }}
   BUDGET: ${{ inputs.budget_seconds }}
@@ -121,15 +136,28 @@ jobs:
         run: bash judge/inputs.sh
       - name: Fetch the goal at its commit
         run: bash judge/fetch_goal.sh
+      - name: Take every challenge and every answer out of the goal, for a trial
+        # Before anything runs `lake` on it. A statement of the proposal's that needed a challenge or an
+        # answer in order to build would fail, as it should.
+        if: ${{ inputs.answer_kind == 'cut_trial' }}
+        run: rm -rf goal/Problems goal/Proofs goal/Cuts
       - name: Install the goal's Lean release and let the sandbox start
         timeout-minutes: 8
         run: bash judge/setup.sh goal
       - name: Check the goal's dependencies against the allow-list, then bring them in with their build cache
         timeout-minutes: 15
         run: bash judge/deps.sh goal
+      - name: Fetch the bundle of a trial
+        # A trial's challenge imports the statements its proposal brings. No other challenge is given anything
+        # but the goal.
+        if: ${{ inputs.answer_kind == 'cut_trial' }}
+        run: |
+          set -euo pipefail
+          curl -sSf --proto '=https' --max-redirs 0 --max-filesize 262144 --max-time 60 "$ANSWER_URL" -o "$RUNNER_TEMP/bundle.json"
+          sha256sum "$RUNNER_TEMP/bundle.json"
       - name: Build the challenge and export it
         id: make
-        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --out "$RUNNER_TEMP/challenge"
+        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" --bundle "$RUNNER_TEMP/bundle.json" --answer-sha256 "$ANSWER_SHA256" --out "$RUNNER_TEMP/challenge"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: challenge
@@ -149,6 +177,11 @@ jobs:
         run: bash judge/inputs.sh
       - name: Fetch the goal at its commit
         run: bash judge/fetch_goal.sh
+      - name: Take every challenge and every answer out of the goal, for a trial
+        # Before anything runs `lake` on it. A statement of the proposal's that needed a challenge or an
+        # answer in order to build would fail, as it should.
+        if: ${{ inputs.answer_kind == 'cut_trial' }}
+        run: rm -rf goal/Problems goal/Proofs goal/Cuts
       - name: Install the goal's Lean release and let the sandbox start
         timeout-minutes: 8
         run: bash judge/setup.sh goal
@@ -163,7 +196,7 @@ jobs:
       - name: Run the controls, build the answer in the sandbox, export it, run a control again
         run: |
           python3 judge/judge.py answer --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" \
-            --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" \
+            --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" \
             --answer "$RUNNER_TEMP/answer.lean" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" --out "$RUNNER_TEMP/answer"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -218,7 +251,9 @@ jobs:
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
           python3 judge/judge.py verdict --plan "$RUNNER_TEMP/plan.json" --fingerprint "$FINGERPRINT" \
             --challenge "$RUNNER_TEMP/challenge/challenge.ndjson" --answer-dir "$RUNNER_TEMP/answer" \
-            --jobs "$JOBS" --submission "$SUBMISSION" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" > verdict.json
+            --jobs "$JOBS" --submission "$SUBMISSION" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" \
+            --kind "$ANSWER_KIND" --problem "$PROBLEM" \
+            --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" > verdict.json
           python3 -c "import json; v = json.load(open('verdict.json')); print(v['outcome'], v['reason_code'], '|', v.get('message', ''))"
       - name: Ask GitHub for a token bound to this verdict
         run: |

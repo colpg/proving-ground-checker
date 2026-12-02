@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """judge.py controls [--expect-fault]
 judge.py challenge --goal DIR --problem ID --kind KIND --out DIR [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME]
+                   [--new-children JSON --bundle FILE --answer-sha256 HEX]
 judge.py answer --goal DIR --problem ID --kind KIND --answer FILE --out DIR [--answer-sha256 HEX] [--budget SECONDS]
-                [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME]
+                [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME] [--new-children JSON]
 judge.py verdict --plan FILE --fingerprint HEX --challenge FILE --answer-dir DIR [--jobs challenge=RESULT,answer=RESULT]
                  [--submission ID] [--answer-sha256 HEX] [--budget SECONDS]
+                 [--kind KIND --problem ID --cut-parent ID --cut-children ID,ID,... --cut-theorem NAME --new-children JSON]
 judge.py corpus --goal DIR --corpus FILE
 
 The Lean judge of Proving Ground, in three steps. The check workflow runs them as three jobs on
@@ -41,6 +43,20 @@ the goal's repository is in no manifest: its parent, its children and its theore
 problem's id must name no cut of the goal's own. Everything else is as for a cut of the goal's: the hypotheses
 are the children's statements in the order given, the conclusion is the parent's, and the answer is Cuts/<id>.lean.
 
+A trial (kind `cut_trial`) judges a cut that was proposed with children the goal does not have yet, before anybody
+takes it into the goal. It admits nothing anywhere: its verdict is all there is. The cut is given as above, and
+--new-children names, for each child that is no problem of the goal, the Lean name of its statement. The answer is
+a bundle, one JSON object with the proposal's three texts: `statements`, `library` (or null) and `implication`.
+The challenge step and the answer step each work in a goal from which Problems/, Proofs/ and Cuts/ have been taken
+out, and each makes the trial's challenge in the same way. The cut's challenge is first built without its new
+children, which is the control: if that fails, the failure is the goal's. Then the library and the statements are
+written as Cuts/<id>/Library.lean and Cuts/<id>/Statements.lean, beside where the implication goes, and built, and
+the challenge is built over them: a cut's challenge that also imports Cuts.<id>.Statements, a new child's hypothesis
+being the name given for it. The theorem is ProvingGround.Cuts.<id>. The goal's own statements are exported from the
+control and again from the challenge, and the two exports must be the same bytes. The answer step then builds the
+implication as a cut's. The verdict of a trial rests on the challenge's export, not on its text: the theorem must
+have exactly the type S1 → ... → Sn → P there, each a bare constant of the expected name, or the trial is rejected.
+
 `corpus` runs all three steps on one machine: every answer already in the goal must be accepted, and
 every file the corpus lists must draw the finding the corpus names.
 
@@ -70,11 +86,18 @@ PRIMITIVES = ("Nat.add Nat.sub Nat.mul Nat.pow Nat.gcd Nat.div Nat.mod Nat.beq N
               "String.ofList Char.ofNat List eagerReduce Nat String String.mk Char optParam autoParam semiOutParam outParam").split()
 QUOT = ["Quot", "Quot.mk", "Quot.lift", "Quot.ind"]
 # The only reasons the answer step may give for a rejection. Each can only count against the answer.
-ANSWER_REASONS = ("build_failed", "theorem_missing", "export_failed", "timeout", "resource_limit", "runs_code", "too_large", "not_utf8", "hidden_characters")
+ANSWER_REASONS = ("build_failed", "theorem_missing", "export_failed", "timeout", "resource_limit", "runs_code", "too_large", "not_utf8", "hidden_characters",
+                  # The two a trial adds. The answer step makes the trial's challenge itself, before it builds the implication.
+                  "statements_do_not_build", "challenge_altered")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*")
 ID = re.compile(r"[a-z][a-z0-9_]{0,62}")
-GIVEN_CUT_CHILDREN = (2, 12)   # how many children a cut may have when it is given as inputs and is in no manifest
+GIVEN_CUT_CHILDREN = (1, 12)   # how many children a cut may have when it is given as inputs and is in no manifest
 MAX_NAME = 200                 # characters of a theorem's name that is given as an input
+TRIAL_THEOREM = "ProvingGround.Cuts.%s"   # the name of a trial's theorem, from the cut's id
+MAX_NEW_CHILDREN = 5000        # characters of the input that names a trial's new children
+BUNDLE = ("statements", "library", "implication")   # the texts a trial's bundle holds
+TAKEN_OUT = ("Problems", "Proofs", "Cuts")          # what a trial's goal must not hold: every challenge and every answer
+EXPORT_FORMAT = "3."           # the versions of lean4export's format that the reader of a trial's challenge knows
 HIDDEN = re.compile("[​-‏  ‪-‮⁠-⁤⁦-⁩﻿￹-￻\U000e0001-\U000e007f]")
 # The lines the judge itself prints about a checker, as whole lines.
 JUDGE_LINES = (("run", r"Running (.+) kernel on solution"), ("accepts", r"(.+) kernel accepts the solution"),
@@ -116,6 +139,9 @@ RUNS_CODE = (
     ("a name that reaches the system or the elaborator", W("IO", "EIO", "BaseIO", "unsafeIO", "unsafeBaseIO", "unsafe", "MetaM", "TacticM", "TermElabM", "CommandElabM", "CoreM", "MacroM", "SimpM", "DelabM",
                                                            "CommandElab", "TermElab", "Lake", "runFrontend", "loadDynlib")),
 )
+# What a trial's library and its statements may not hold beside that: the commands that define notation. An answer
+# may keep them. The same lexical rule, on the raw text.
+DEFINES_NOTATION = (("a command that defines notation", W("notation", "infix", "infixl", "infixr", "prefix", "postfix", "binder_predicate")),)
 # An attribute can install code, and a library can add such attributes faster than a list of bad
 # ones could follow. So an answer may use only the attributes named here, and every other is refused.
 ALLOWED_ATTRIBUTES = frozenset(("simp simps reducible irreducible semireducible instance ext norm_cast push_cast coe refl symm trans congr gcongr mono "
@@ -369,38 +395,83 @@ def given_cut(parent, children, theorem):
     return {"parent": parent, "children": children, "theorem": lean_name(theorem)}
 
 
+def once(pairs):
+    """A JSON object as a map, refused if it gives a key twice: which of the two counted would be its reader's choice."""
+    made = dict(pairs)
+    assert len(made) == len(pairs), "a key is given twice"
+    return made
+
+
+def given_trial(problem, parent, children, theorem, new_children):
+    """The trial that a check's inputs describe: a cut that is in no manifest of the goal, with children that are in
+    none either. `new_children` gives each such child the Lean name of its statement, as the JSON text of the input
+    or as a map. The theorem's name is not free: it is ProvingGround.Cuts.<the cut's id>. Returns the cut as
+    given_cut() does, with `new_children` in the children's order. Raises AssertionError for what cannot be a
+    trial. It reads no goal: whether the other children are problems of a goal is for plan() to say."""
+    c = given_cut(parent, children, theorem)
+    assert c is not None, "a trial names its parent, its children and its theorem"
+    assert isinstance(problem, str) and ID.fullmatch(problem), "not an identifier: %r" % (problem,)
+    assert c["theorem"] == TRIAL_THEOREM % problem, "a trial's theorem is %s" % (TRIAL_THEOREM % problem)
+    if isinstance(new_children, str):
+        assert len(new_children) <= MAX_NEW_CHILDREN, "new_children is longer than %d characters" % MAX_NEW_CHILDREN
+        try: new_children = json.loads(new_children, object_pairs_hook=once)
+        except (ValueError, RecursionError): raise AssertionError("new_children is not JSON") from None
+    assert isinstance(new_children, dict) and new_children, "new_children is not a map that names a new child"
+    for k, v in new_children.items():
+        assert isinstance(k, str) and k in c["children"], "a new child is not one of the cut's children: %r" % (k,)
+        assert isinstance(v, str) and len(v) <= MAX_NAME, "the statement of the new child %s is not a name" % k
+        lean_name(v)
+    return dict(c, new_children={k: new_children[k] for k in c["children"] if k in new_children})
+
+
 def plan(goal, problem, kind, cut=None):
     """What to judge, written from the names in the goal's manifests and nothing else. `cut` is a cut that is in no
     manifest, as given_cut() returns it: then the cut's parent, children and theorem are taken from it, and the
-    statements still from the manifests of the problems it names."""
+    statements still from the manifests of the problems it names. For a trial it is what given_trial() returns:
+    a child it names as new must be no problem of the goal, and its statement is the name given for it."""
     g = tomllib.load(open(os.path.join(goal, "proving-ground", "goal.toml"), "rb"))
     stm, axioms = lean_name(g["statements"]), [lean_name(a) for a in g["permitted_axioms"]]
     mk = lambda cm, text, sm, rel, th: {"problem": problem, "answer_kind": kind, "challenge_module": cm, "challenge_text": text, "solution_module": sm, "answer_path": rel, "theorem": th, "axioms": axioms}
-    assert cut is None or kind == "cut", "a cut's parent, children and theorem are given only with a cut"
+    assert cut is None or kind in ("cut", "cut_trial"), "a cut's parent, children and theorem are given only with a cut"
     if kind in ("proof", "refutation"):
         p = manifest(goal, "problems", problem); th, st = lean_name(p["theorem"]), lean_name(p["statement"])
         if kind == "refutation":
             assert p["kind"] == "settle", "only a settle problem can be refuted"
             return mk("Problems.%s_neg" % problem, "import %s\n\ntheorem %s_neg : ¬ %s := sorry\n" % (stm, th, st), "Proofs.%s_neg" % problem, "Proofs/%s_neg.lean" % problem, th + "_neg")
         return mk("Problems." + problem, "import %s\n\ntheorem %s : %s := sorry\n" % (stm, th, st), "Proofs." + problem, "Proofs/%s.lean" % problem, th)
-    assert kind == "cut", "unknown kind of answer: %r" % kind
-    if cut is None: c = manifest(goal, "cuts", problem)
+    assert kind in ("cut", "cut_trial"), "unknown kind of answer: %r" % kind
+    trial = kind == "cut_trial"; new = {}
+    if trial:
+        assert isinstance(cut, dict), "a trial is given by its parent, its children, its theorem and its new children"
+        c = given_trial(problem, cut.get("parent"), cut.get("children"), cut.get("theorem"), cut.get("new_children")); new = c["new_children"]
+    elif cut is None: c = manifest(goal, "cuts", problem)
     else:
         # Read again here, so that nothing reaches a challenge's text that given_cut() would have refused.
+        assert not cut.get("new_children"), "new children are given only with a trial"
         c = given_cut(cut.get("parent"), cut.get("children"), cut.get("theorem"))
         assert c is not None and ID.fullmatch(problem), "not an identifier: %r" % problem
-        assert not os.path.lexists(os.path.join(goal, "proving-ground", "cuts", problem + ".toml")), "the goal has a cut of its own under the id %s" % problem
-    parent = manifest(goal, "problems", c["parent"])
-    hyps = " ".join("(h%d : %s)" % (i + 1, lean_name(manifest(goal, "problems", k)["statement"])) for i, k in enumerate(c["children"]))
-    made = mk("Problems.cut_" + problem, "import %s\n\ntheorem %s %s : %s := sorry\n" % (stm, lean_name(c["theorem"]), hyps, lean_name(parent["statement"])), "Cuts." + problem, "Cuts/%s.lean" % problem, lean_name(c["theorem"]))
+    if cut is not None: assert not os.path.lexists(os.path.join(goal, "proving-ground", "cuts", problem + ".toml")), "the goal has a cut of its own under the id %s" % problem
+    for k in new: assert not os.path.lexists(os.path.join(goal, "proving-ground", "problems", k + ".toml")), "the goal has a problem of its own under the id %s" % k
+    parent = lean_name(manifest(goal, "problems", c["parent"])["statement"])
+    names = [lean_name(new[k]) if k in new else lean_name(manifest(goal, "problems", k)["statement"]) for k in c["children"]]
+    text = lambda imports, hyps: "".join("import %s\n" % m for m in imports) + "\ntheorem %s %s : %s := sorry\n" % (lean_name(c["theorem"]), " ".join("(h%d : %s)" % (i + 1, h) for i, h in enumerate(hyps)), parent)
+    made = mk("Problems.cut_" + problem, text([stm] + (["Cuts.%s.Statements" % problem] if trial else []), names), "Cuts." + problem, "Cuts/%s.lean" % problem, lean_name(c["theorem"]))
     # A cut that was given is in no manifest, so the plan itself says which cut this is.
-    return made if cut is None else dict(made, cut=c)
+    if cut is not None: made["cut"] = c
+    # A trial's plan also says which type its theorem must have in the challenge's export, and holds the control:
+    # the same challenge without the new children, which is written from the goal's manifests alone.
+    if trial: made.update(trial={"hypotheses": names, "conclusion": parent}, control_text=text([stm], [h for k, h in zip(c["children"], names) if k not in new]))
+    return made
+
+
+def export_command(module, p, roots=None):
+    """Lean's own exporter on one module: the theorem, the axioms, and all they reach. With `roots`, those
+    constants stand in the theorem's place."""
+    return ["lake", "env", "leanexport", module, "--"] + (QUOT if "Quot.sound" in p["axioms"] else []) + (roots or [p["theorem"]]) + p["axioms"] + PRIMITIVES
 
 
 def export(goal, module, p, path, timeout=900, watch=None):
-    """Lean's own exporter on one module: the theorem, the axioms, and all they reach."""
-    decls = (QUOT if "Quot.sound" in p["axioms"] else []) + [p["theorem"]] + p["axioms"] + PRIMITIVES
-    return in_sandbox(["lake", "env", "leanexport", module, "--"] + decls, goal, timeout, stdout_to=path, watch=watch)
+    return in_sandbox(export_command(module, p), goal, timeout, stdout_to=path, watch=watch)
 
 
 def first_error(text, default):
@@ -428,24 +499,37 @@ def whole_error(text, default):
     return bounded("\n".join(lines[start:end]).strip())
 
 
-def make_challenge(goal, problem, kind, out, seconds=1500, cut=None):
+def make_challenge(goal, problem, kind, out, seconds=1500, cut=None, bundle=None, screen_code=True):
     """The challenge step. Returns the plan with the fingerprint; the export is <out>/challenge.ndjson.
     Any failure here is the goal's, and raises. A goal check, which makes every challenge of a goal
-    in one job, gives `seconds` to keep the whole of it inside its time limit."""
-    p = plan(goal, problem, kind, cut); t0 = time.time(); os.makedirs(out, exist_ok=True)
+    in one job, gives `seconds` to keep the whole of it inside its time limit.
+
+    A trial's challenge is built over the library and the statements in `bundle`, the bytes of the trial's
+    bundle, so there a failure may be the proposal's. This step only makes the challenge or raises: the answer
+    step makes the same challenge in the same way, and names the reason."""
+    p = plan(goal, problem, kind, cut); t0 = time.time(); os.makedirs(out, exist_ok=True); exp = os.path.join(out, "challenge.ndjson")
+    if "trial" in p:
+        texts, refusal = read_bundle(bundle)
+        def step(cmd, stdout_to=None):
+            # One time limit covers everything a trial's challenge takes.
+            rc, o, e, _ = in_sandbox(cmd, goal, max(1, seconds - (time.time() - t0)), stdout_to=stdout_to)
+            return rc, o + e, None
+        refusal = refusal or trial_challenge(goal, p, texts, exp, step, screen_code)
+        assert refusal is None, "the trial's challenge could not be made (%s): %s" % (refusal[0], refusal[1][:300])
+        return dict(p, fingerprint=sha_file(exp), export_bytes=os.path.getsize(exp), seconds=round(time.time() - t0, 1))
     path = os.path.join(goal, p["challenge_module"].replace(".", "/") + ".lean")
     os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w", encoding="utf-8").write(p["challenge_text"])
     rc, o, e, _ = in_sandbox(["lake", "build", p["challenge_module"]], goal, seconds)
     assert rc == 0, "the challenge does not build (exit %s): %s" % (rc, first_error(o + e, (o + e).strip()[-300:]))
-    exp = os.path.join(out, "challenge.ndjson"); rc, _, e, _ = export(goal, p["challenge_module"], p, exp, timeout=min(900, seconds))
+    rc, _, e, _ = export(goal, p["challenge_module"], p, exp, timeout=min(900, seconds))
     assert rc == 0, "the challenge could not be exported (exit %s): %s" % (rc, e.strip()[-300:])
     return dict(p, fingerprint=sha_file(exp), export_bytes=os.path.getsize(exp), seconds=round(time.time() - t0, 1))
 
 
-def runs_code(text):
+def runs_code(text, rules=RUNS_CODE):
     """The first thing in a file that would run code while it builds, as (what it is, the text, its line), or None."""
     found = []
-    for what, pattern in RUNS_CODE:
+    for what, pattern in rules:
         m = re.search(pattern, text)
         if m: found.append((m.start(), what, m.group(0)))
     for a in ATTRIBUTE_OPEN.finditer(text):
@@ -471,30 +555,191 @@ def declares(text, theorem):
     return re.search(r"^[^\S\n]*(?:theorem|lemma)\s+%s(?![A-Za-z0-9_'.])" % re.escape(theorem), text, re.M) is not None
 
 
-def screen(raw, theorem, code=True):
+def screen(raw, theorem, code=True, overlay=False):
     """The form screen. Returns a reason for refusal, or None. Soundness never rests on it: the
-    judge must hold with `code` off, and the corpus runs the files that attack the judge that way."""
+    judge must hold with `code` off, and the corpus runs the files that attack the judge that way.
+    With `overlay` the file is the library or the statements of a trial: it has no theorem to declare,
+    and beside what an answer may not hold it may hold no command that defines notation."""
     if len(raw) > MAX_ANSWER: return "too_large", "the file is larger than %d bytes" % MAX_ANSWER
     try: text = raw.decode("utf-8")
     except UnicodeDecodeError: return "not_utf8", "the file is not valid UTF-8"
     if HIDDEN.search(text): return "hidden_characters", "the file holds direction-changing or zero-width characters"
-    if not declares(text, theorem): return "theorem_missing", "the file does not declare %s" % theorem
-    hit = runs_code(text) if code else None
-    if hit: return "runs_code", "line %d holds `%s`, %s. An answer may run no code while it builds" % (hit[2], hit[1], hit[0])
+    if not overlay and not declares(text, theorem): return "theorem_missing", "the file does not declare %s" % theorem
+    hit = runs_code(text, RUNS_CODE + DEFINES_NOTATION if overlay else RUNS_CODE) if code else None
+    if hit: return "runs_code", "line %d holds `%s`, %s. %s" % (hit[2], hit[1], hit[0], "The library and the statements of a trial may run no code while they build, and may define no notation" if overlay else "An answer may run no code while it builds")
     return None
+
+
+class NotABundle(Exception):
+    """What a trial was given in its bundle's place is no bundle. A proposal's texts are inside the bundle, and the
+    bundle is made by whoever serves it: so this is no rejection of the proposal."""
+
+
+def read_bundle(raw):
+    """A trial's bundle: one JSON object with the three texts of a cut proposal, `statements`, `library` and
+    `implication`, each a text, the library a text or null. Returns (texts, None), each text as UTF-8 bytes and
+    a library that is null as None, or (None, a refusal) for a bundle larger than one answer may be. The form
+    screen then holds each text to that size by itself. Raises NotABundle for anything else."""
+    if not isinstance(raw, bytes): raise NotABundle("a trial is given no bundle")
+    if len(raw) > MAX_ANSWER: return None, ("too_large", "the bundle is larger than %d bytes" % MAX_ANSWER, "")
+    try: b = json.loads(raw.decode("utf-8"), object_pairs_hook=once)
+    except (ValueError, RecursionError, AssertionError): raise NotABundle("the bundle is not JSON that gives each key once") from None
+    if not (isinstance(b, dict) and sorted(b) == sorted(BUNDLE) and isinstance(b["statements"], str) and isinstance(b["implication"], str) and (b["library"] is None or isinstance(b["library"], str))):
+        raise NotABundle("the bundle does not hold exactly statements, library and implication, each a text, the library a text or null")
+    # A text that cannot be written as UTF-8 goes on as bytes that are not UTF-8, which the form screen refuses.
+    return {k: None if b[k] is None else b[k].encode("utf-8", "surrogatepass") for k in BUNDLE}, None
+
+
+def trial_challenge(goal, p, texts, exp, step, screen_code=True):
+    """Makes a trial's challenge, the cut's challenge over the statements its proposal brings, and exports it to
+    `exp`. The challenge step and the answer step both call it, each on its own copy of the goal, so that what
+    stops one stops the other. `step` runs one command on the goal and returns its exit code, its output, and a
+    refusal of the caller's own if the command met one of the caller's limits.
+
+    In order. The library and the statements go through the form screen. The goal must hold no Problems/, Proofs/
+    or Cuts/: no statement may rest on a challenge or on an answer, and with none there, a text that imports one
+    does not build. The cut's challenge is built without its new children, from the goal's manifests alone. That
+    is the control: nothing of the proposal is in the goal yet, so if it fails the failure is the goal's, and
+    raises. Then the library and the statements are written as modules of the cut's own and each is built, the
+    challenge is built over them, and it is exported.
+
+    The goal's own statements must be in the trial's challenge what they are in the goal alone. So the parent's
+    statement and the statements of the children that are problems of the goal are exported, with all they
+    reach, from the control, before any text of the proposal is built, and again from the challenge. The two
+    exports must be the same bytes.
+
+    Returns None, or why the proposal's texts did not get through, as (reason code, message, log tail) or as the
+    refusal `step` gave."""
+    rel = lambda module: os.path.join(goal, module.replace(".", "/") + ".lean")
+    own = list(dict.fromkeys([p["trial"]["conclusion"]] + [h for k, h in zip(p["cut"]["children"], p["trial"]["hypotheses"]) if k not in p["cut"]["new_children"]]))
+    alone, over = exp + ".goal-alone", exp + ".goal-in-trial"
+    overlay = [(k, "Cuts.%s.%s" % (p["problem"], k.capitalize()), texts[k]) for k in ("library", "statements") if texts[k] is not None]
+    for k, _, raw in overlay:
+        bad = screen(raw, None, code=screen_code, overlay=True)
+        if bad: return bad[0], "the %s: %s" % (k, bad[1]), ""
+    held = [d + "/" for d in TAKEN_OUT if os.path.lexists(os.path.join(goal, d))]
+    assert not held, "the goal still holds %s, and a trial is given no challenge and no answer" % ", ".join(held)
+    def build(module, raw):
+        os.makedirs(os.path.dirname(rel(module)), exist_ok=True); open(rel(module), "wb").write(raw)
+        return step(["lake", "build", module])
+    said = lambda lead, text: (lead + "\n" + whole_error(text, "")).strip()
+    rc, text, stop = build(p["challenge_module"], p["control_text"].encode("utf-8"))
+    assert rc == 0 and not stop, "the cut's challenge does not build without its new children (exit %s): %s" % (rc, first_error(text, text.strip()[-300:]))
+    try:
+        rc, text, stop = step(export_command(p["challenge_module"], p, own), stdout_to=alone)
+        assert rc == 0 and not stop, "the goal's own statements could not be exported (exit %s): %s" % (rc, text.strip()[-300:])
+        os.unlink(rel(p["challenge_module"]))
+        for k, module, raw in overlay:
+            rc, text, stop = build(module, raw)
+            if stop: return stop
+            if rc != 0: return "statements_do_not_build", said("the %s of the trial %s not build" % (k, "does" if k == "library" else "do"), text), text
+        rc, text, stop = build(p["challenge_module"], p["challenge_text"].encode("utf-8"))
+        if stop: return stop
+        if rc != 0: return "statements_do_not_build", said("the statements of the trial built, and the challenge that names them does not", text), text
+        rc, text, stop = step(export_command(p["challenge_module"], p, own), stdout_to=over)
+        if stop: return stop
+        if rc != 0: return "challenge_altered", "the trial's challenge built, and the goal's own statements could not be exported from it", text
+        if sha_file(alone) != sha_file(over): return "challenge_altered", "in the trial's challenge the goal's own statements, exported with all they reach, are not what they are in the goal alone", ""
+        rc, text, stop = step(export_command(p["challenge_module"], p), stdout_to=exp)
+        if (rc != 0 or stop) and os.path.exists(exp): os.unlink(exp)
+        if stop: return stop
+        if rc != 0: return "challenge_altered", "the trial's challenge built, and its theorem could not be exported", text
+        return None
+    finally:
+        for f in (alone, over):
+            if os.path.exists(f): os.unlink(f)
+
+
+def altered(path, p):
+    """What is wrong with the type that a trial's theorem has in the challenge's export, or None when the type is
+    exactly S1 → ... → Sn → P: one binder for each child in the order given, the type of each the bare constant
+    that is that child's statement, and after them the bare constant that is the parent's. Names are compared
+    part by part, a constant that carries universe levels is not bare, and the export must declare the theorem
+    once, as a theorem with no universe parameter. The verdict of a trial rests on this, and not on the
+    challenge's text.
+
+    It reads lean4export's format 3, one JSON value to a line: names, levels and expressions, each numbered in
+    the order they come, and declarations. What it cannot follow it reports as wrong: it passes nothing that it
+    has not read."""
+    parts = lambda name: tuple(name.split("."))
+    theorem, want = parts(p["theorem"]), [parts(h) for h in p["trial"]["hypotheses"]] + [parts(p["trial"]["conclusion"])]
+    names, consts, pis, found, count, at = [None], {}, {}, [], {"in": 0, "il": 0, "ie": -1}, 0
+    def whole(i):
+        """The name with the number `i`, as its parts. A name is one part after the name before it, and 0 is the empty name."""
+        assert type(i) is int and 0 <= i < len(names)
+        out = []
+        while i: i, part = names[i]; out.append(part)
+        return tuple(reversed(out))
+    def named(x):
+        """Every name a declaration declares: the values under `name`, at any depth."""
+        for k, v in (x.items() if isinstance(x, dict) else enumerate(x) if isinstance(x, list) else ()):
+            if k == "name" and isinstance(x, dict): yield v
+            else: yield from named(v)
+    bare = lambda i, name: type(i) is int and i in consts and consts[i][1] == [] and whole(consts[i][0]) == name
+    try:
+        with open(path, encoding="utf-8", newline="\n") as f:
+            for at, line in enumerate(f, 1):
+                o = json.loads(line, object_pairs_hook=once); assert isinstance(o, dict) and o
+                if at == 1:
+                    assert list(o) == ["meta"] and str(o["meta"]["format"]["version"]).startswith(EXPORT_FORMAT); continue
+                kind = next((k for k in count if k in o), None)
+                if kind is None:
+                    # A declaration: one key, which says what it is. Only those that declare the theorem's name are kept.
+                    assert len(o) == 1; (word, d), = o.items()
+                    if any(whole(i) == theorem for i in named(d)): found.append((word, d))
+                    continue
+                assert len(o) == 2 and type(o[kind]) is int and o[kind] == count[kind] + 1; count[kind] += 1
+                (word, v), = ((k, v) for k, v in o.items() if k != kind)
+                if kind == "in":
+                    assert word in ("str", "num") and type(v["pre"]) is int and 0 <= v["pre"] < len(names) and type(v["str" if word == "str" else "i"]) is (str if word == "str" else int)
+                    names.append((v["pre"], v["str" if word == "str" else "i"]))
+                elif kind == "ie" and word == "const":
+                    assert type(v["name"]) is int and 0 <= v["name"] < len(names); consts[o["ie"]] = (v["name"], v["us"])
+                elif kind == "ie" and word == "forallE":
+                    assert all(type(v[k]) is int and 0 <= v[k] < o["ie"] for k in ("type", "body")); pis[o["ie"]] = (v["binderInfo"], v["type"], v["body"])
+        assert at > 0
+        if len(found) != 1 or found[0][0] != "thm": return "the challenge's export does not declare %s once, as a theorem" % p["theorem"]
+        if found[0][1]["levelParams"] != []: return "in the challenge's export, %s has universe parameters" % p["theorem"]
+        here = found[0][1]["type"]
+        for n, name in enumerate(want[:-1], 1):
+            pi = pis.get(here) if type(here) is int else None
+            if not (pi and pi[0] == "default" and bare(pi[1], name)):
+                return "in the challenge's export, hypothesis %d of %s is not the constant %s" % (n, p["theorem"], ".".join(name))
+            here = pi[2]
+        if not bare(here, want[-1]): return "in the challenge's export, what %s concludes from its %d hypotheses is not the constant %s" % (p["theorem"], len(want) - 1, ".".join(want[-1]))
+    except (OSError, ValueError, AssertionError, KeyError, IndexError, TypeError, AttributeError):
+        return "the challenge's export could not be read as lean4export's format %sx at line %d" % (EXPORT_FORMAT, at)
+    return None
+
+
+def plan_is(p, problem, trial):
+    """Whether a plan is the plan of the trial that a run's inputs describe, `trial` being what given_trial() made
+    of them: the same cut under the same id, the same theorem, one hypothesis for each child, and for each new
+    child the name the inputs give. The names of the goal's own statements are the plan's to say: only the
+    challenge step reads the goal."""
+    t = p.get("trial") if isinstance(p, dict) else None; names = t.get("hypotheses") if isinstance(t, dict) else None
+    return (isinstance(names, list) and p.get("answer_kind") == "cut_trial" and p.get("problem") == problem and p.get("cut") == trial and p.get("theorem") == trial["theorem"]
+            and len(names) == len(trial["children"]) and all(isinstance(h, str) and NAME.fullmatch(h) for h in names + [t.get("conclusion")])
+            and all(h == trial["new_children"][k] for k, h in zip(trial["children"], names) if k in trial["new_children"]))
 
 
 def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_code=True, disk_margin=DISK_MARGIN, cut=None):
     """The answer step. Returns a report whose state is `exported` (the export is
     <out>/solution.ndjson) or `rejected`, with a reason from ANSWER_REASONS. One time budget covers
-    the build and the export together, and both are stopped if the disk runs short."""
+    the build and the export together, and both are stopped if the disk runs short.
+
+    For a trial `raw` is the trial's bundle. The step first makes the trial's challenge as the challenge step
+    does, inside the same budget and under the same limits, and a proposal whose texts do not get through that is
+    rejected with the reason. Only then is the implication screened and written, and built and exported as a
+    cut's is: so no text of the proposal is built while the implication is in the goal."""
     p = plan(goal, problem, kind, cut); os.makedirs(out, exist_ok=True); t0 = time.time()
     rep = {"problem": problem, "answer_kind": kind, "theorem": p["theorem"], "answer_sha256": sha(raw)}
     no = lambda code, message, tail="": dict(rep, state="rejected", reason_code=code, message=bounded(message), seconds=round(time.time() - t0, 1), log_tail=tail[-4000:])
-    bad = screen(raw, p["theorem"], code=screen_code)
+    trial = "trial" in p; texts, bad = read_bundle(raw) if trial else (None, screen(raw, p["theorem"], code=screen_code))
     if bad: return no(*bad)
     path = os.path.join(goal, p["answer_path"]); kept = open(path, "rb").read() if restore and os.path.exists(path) else None
-    os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "wb").write(raw)
+    def write(raw): os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "wb").write(raw)
+    if not trial: write(raw)
     exp = os.path.join(out, "solution.ndjson"); killed = oom_kills(); turned_away = process_refusals()
     disk = lambda: "the disk" if shutil.disk_usage(goal).free < disk_margin else None
     size = lambda: disk() or ("the size of the export" if os.path.exists(exp) and os.path.getsize(exp) > MAX_EXPORT else None)
@@ -505,27 +750,48 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
     crowded = lambda: turned_away is not None and process_refusals() != turned_away
     full = lambda tail: no("resource_limit", "the answer ran more processes and threads at one time than a check allows", tail)
     late = lambda tail: no("timeout", "the answer was not built and exported inside the time budget of %d seconds" % budget, tail)
-    try:
-        rc, o, e, _ = in_sandbox(["lake", "build", p["solution_module"]], goal, budget, watch=disk); text = o + e
+    left = lambda: max(1, budget - (time.time() - t0))
+    def limit(rc, text):
+        """The limit that a step met, as a rejection, or None: the time first, then the disk and the export's size,
+        then the memory, and the processes only for a step that failed."""
         if rc is None: return late(text)
         if isinstance(rc, str): return over(rc, text)
         if killed is not None and oom_kills() != killed: return over("the memory", text)
         if rc != 0 and crowded(): return full(text)
+        return None
+    try:
+        if trial:
+            # The trial's challenge, made here as the challenge step makes it. Its export is read and not handed on:
+            # the verdict step reads the challenge step's.
+            mine = os.path.join(out, "challenge.ndjson")
+            def step(cmd, stdout_to=None):
+                grown = lambda: disk() or ("the size of the export" if stdout_to and os.path.exists(stdout_to) and os.path.getsize(stdout_to) > MAX_EXPORT else None)
+                rc, o, e, _ = in_sandbox(cmd, goal, left(), stdout_to=stdout_to, watch=grown)
+                return rc, o + e, limit(rc, o + e)
+            bad = trial_challenge(goal, p, texts, mine, step, screen_code)
+            why = altered(mine, p) if bad is None else None
+            if os.path.exists(mine): os.unlink(mine)
+            if bad: return bad if isinstance(bad, dict) else no(*bad)
+            if why: return no("challenge_altered", why)
+            raw = texts["implication"]; bad = screen(raw, p["theorem"], code=screen_code)
+            if bad: return no(bad[0], "the implication: " + bad[1])
+            write(raw)
+        rc, o, e, _ = in_sandbox(["lake", "build", p["solution_module"]], goal, left() if trial else budget, watch=disk); text = o + e
+        bad = limit(rc, text)
+        if bad: return bad
         if rc != 0: return no("build_failed", whole_error(text, "the answer does not build"), text)
-        rc, _, e2, _ = export(goal, p["solution_module"], p, exp, timeout=max(1, budget - (time.time() - t0)), watch=size)
+        rc, _, e2, _ = export(goal, p["solution_module"], p, exp, timeout=left(), watch=size)
         if rc != 0:
             if os.path.exists(exp): os.unlink(exp)
-            if rc is None: return late(e2)
-            if isinstance(rc, str): return over(rc, e2)
-            if killed is not None and oom_kills() != killed: return over("the memory", e2)
-            if crowded(): return full(e2)
+            bad = limit(rc, e2)
+            if bad: return bad
             if ("Constant %s not found" % p["theorem"]) in e2: return no("theorem_missing", "the answer does not declare %s" % p["theorem"], e2)
             return no("export_failed", "the answer built, and what it built could not be exported", e2)
         return dict(rep, state="exported", export_bytes=os.path.getsize(exp), seconds=round(time.time() - t0, 1), log_tail=text[-4000:])
     finally:
         if restore:
-            if kept is None: os.unlink(path)
-            else: open(path, "wb").write(kept)
+            if kept is not None: open(path, "wb").write(kept)
+            elif os.path.exists(path): os.unlink(path)
 
 
 def judge_exports(p, challenge, solution, budget):
@@ -558,14 +824,24 @@ def main():
     for n in ("--goal", "--problem", "--kind", "--out"): h.add_argument(n, required=True)
     a = sub.add_parser("answer", allow_abbrev=False)
     for n in ("--goal", "--problem", "--kind", "--answer", "--out"): a.add_argument(n, required=True)
-    for x in (h, a):
-        for n in ("--cut-parent", "--cut-children", "--cut-theorem"): x.add_argument(n, default="")
-    a.add_argument("--answer-sha256", default=""); a.add_argument("--budget", type=int, default=900)
     v = sub.add_parser("verdict", allow_abbrev=False)
     for n in ("--plan", "--fingerprint", "--challenge", "--answer-dir"): v.add_argument(n, required=True)
-    v.add_argument("--jobs", default=""); v.add_argument("--submission", default=""); v.add_argument("--answer-sha256", default=""); v.add_argument("--budget", type=int, default=900)
+    # The verdict step is given what the run was asked for as well, and does not take it from another job's word.
+    for n in ("--kind", "--problem"): v.add_argument(n, default="")
+    for x in (h, a, v):
+        for n in ("--cut-parent", "--cut-children", "--cut-theorem", "--new-children", "--answer-sha256"): x.add_argument(n, default="")
+    # The bundle of a trial, for the challenge step. It is read only with --kind cut_trial.
+    h.add_argument("--bundle", default="")
+    a.add_argument("--budget", type=int, default=900)
+    v.add_argument("--jobs", default=""); v.add_argument("--submission", default=""); v.add_argument("--budget", type=int, default=900)
     k = sub.add_parser("corpus", allow_abbrev=False); k.add_argument("--goal", required=True); k.add_argument("--corpus", required=True)
     A = ap.parse_args()
+
+    def given():
+        """The cut that the options describe: one that is in no manifest of the goal, a trial with its new children, or none."""
+        if A.kind == "cut_trial": return given_trial(A.problem, A.cut_parent, A.cut_children, A.cut_theorem, A.new_children)
+        assert not A.new_children, "new children are given only with a trial"
+        return given_cut(A.cut_parent, A.cut_children, A.cut_theorem)
 
     if A.cmd == "controls":
         ok, detail = controls(); print(json.dumps(detail, indent=1))
@@ -575,9 +851,14 @@ def main():
         sys.exit(0 if ok else "the controls misbehaved: the judge is not working on this machine")
 
     if A.cmd == "challenge":
-        # Trusted with the fingerprint: it is given the goal and never the answer.
-        p = make_challenge(os.path.abspath(A.goal), A.problem, A.kind, A.out, cut=given_cut(A.cut_parent, A.cut_children, A.cut_theorem))
-        small = {x: p[x] for x in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "fingerprint", "cut") if x in p}
+        # Trusted with the fingerprint: it is given the goal and never the answer. For a trial it is also given the
+        # trial's bundle, whose library and statements the challenge imports, and it builds them in the sandbox.
+        bundle = None
+        if A.kind == "cut_trial":
+            bundle = open(A.bundle, "rb").read()
+            assert not A.answer_sha256 or A.answer_sha256 == sha(bundle), "the fetched bundle is not the one that was named"
+        p = make_challenge(os.path.abspath(A.goal), A.problem, A.kind, A.out, cut=given(), bundle=bundle)
+        small = {x: p[x] for x in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "fingerprint", "cut", "trial") if x in p}
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                 f.write("fingerprint=%s\nplan=%s\ntoolchain=%s\n" % (p["fingerprint"], json.dumps(small), open(os.path.join(A.goal, "lean-toolchain"), encoding="utf-8").read().strip()))
@@ -593,8 +874,9 @@ def main():
             ok, before = controls(); rep["controls"] = before
             if not ok: fault("controls", "the judge is not working on this machine")
             else:
-                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out, cut=given_cut(A.cut_parent, A.cut_children, A.cut_theorem)), memory_peak_bytes=memory_peak())
+                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out, cut=given()), memory_peak_bytes=memory_peak())
                 except GOAL_ERRORS as e: fault("goal", "%s: %s" % (type(e).__name__, e))
+                except NotABundle as e: fault("bundle", str(e))
                 ok, after = controls(after=True); rep["controls_after"] = after
                 if not ok: fault("controls_after", "the judge stopped working on this machine while the answer was built")
         json.dump(rep, open(os.path.join(A.out, "answer.json"), "w", encoding="utf-8"), indent=1)
@@ -616,13 +898,29 @@ def main():
         try: report = json.load(open(os.path.join(A.answer_dir, "answer.json"), encoding="utf-8"))
         except (OSError, ValueError): pass
         solution = os.path.join(A.answer_dir, "solution.ndjson")
-        if jobs.get("challenge", "success") != "success": fault("challenge_job", "the goal's challenge could not be built and exported", "machine")
-        elif not os.path.isfile(A.challenge) or sha_file(A.challenge) != A.fingerprint: fault("challenge_export", "the challenge's export is not the one the challenge job made", "tampering")
+        made = jobs.get("challenge", "success") == "success"; asked = A.kind == "cut_trial"; trial = None
+        if asked:
+            try: trial = given()
+            except AssertionError: pass
+        # A trial's challenge is built over its proposal's own texts, so a challenge job that did not finish may
+        # have stopped at them. The answer job makes the same challenge before it builds the implication, and its
+        # word that the proposal did not get through is a rejection, believed as any rejection of its is. For
+        # everything else, and for every other kind of answer, a challenge job that did not finish is a fault.
+        refused = (asked and trial is not None and not made and jobs.get("answer", "success") == "success" and isinstance(report, dict)
+                   and report.get("state") == "rejected" and report.get("reason_code") in ANSWER_REASONS)
+        if not made and not refused: fault("challenge_job", "the goal's challenge could not be built and exported", "machine")
+        elif made and (not os.path.isfile(A.challenge) or sha_file(A.challenge) != A.fingerprint): fault("challenge_export", "the challenge's export is not the one the challenge job made", "tampering")
         elif jobs.get("answer", "success") != "success" or not isinstance(report, dict): fault("answer_job", "the answer job did not finish")
         else:
-            p = json.load(open(A.plan, encoding="utf-8")); V.update(problem=p["problem"], answer_kind=p["answer_kind"], theorem=p["theorem"])
+            # With no challenge there is no plan, and what the trial was is read from the run's inputs.
+            p = json.load(open(A.plan, encoding="utf-8")) if made else {"problem": A.problem, "answer_kind": A.kind, "theorem": trial["theorem"], "cut": trial}
+            V.update(problem=p["problem"], answer_kind=p["answer_kind"], theorem=p["theorem"])
             # A cut that was given as inputs is in no manifest of the goal: the verdict says which cut it judged.
             if "cut" in p: V["cut"] = p["cut"]
+            # The plan is the challenge job's, and for a trial that job built the proposal's texts. So a trial's
+            # plan must be the plan of the trial this run was asked for, and no other run may come with one.
+            planned = "trial" in p or p.get("answer_kind") == "cut_trial"
+            strange = made and (asked or planned) and not (trial is not None and plan_is(p, A.problem, trial))
             V["answer_job"] = {x: report.get(x) for x in ("state", "reason_code", "message", "answer_sha256", "seconds", "export_bytes", "memory_peak_bytes", "sandbox_route")}
             # The answer job ran the answer, so a figure from its report is passed on only if it is a plain number of bytes.
             peak = V["answer_job"]["memory_peak_bytes"]
@@ -631,8 +929,13 @@ def main():
             if isinstance(V["answer_job"]["message"], str): V["answer_job"]["message"] = bounded(V["answer_job"]["message"])
             ok, before = controls(); V["controls"] = before
             if not ok: fault("controls", "the judge is not working on this machine", "machine")
+            elif strange: fault("challenge_plan", "the challenge job's plan is not the plan of what this run was asked for", "tampering")
             elif A.answer_sha256 and report.get("answer_sha256") != A.answer_sha256: fault("answer_hash", "the answer job did not build the answer that was named")
             elif report.get("state") == "fault": fault(str(report.get("reason_code"))[:40], "the answer job: %s" % report.get("message"))
+            # A trial's verdict rests on the type its theorem has in the challenge's export. It is read here, from the
+            # export whose hash the challenge job gave, before the answer job's finding is looked at.
+            elif made and asked and (why := altered(A.challenge, p)):
+                V.update(outcome="rejected", reason_code="challenge_altered", message=why, decided_by="verdict job")
             elif report.get("state") == "rejected" and report.get("reason_code") in ANSWER_REASONS:
                 V.update(outcome="rejected", reason_code=report["reason_code"], message=bounded(str(report.get("message"))), decided_by="answer job", log_tail=str(report.get("log_tail", ""))[-4000:])
             elif report.get("state") == "exported" and os.path.isfile(solution):
@@ -673,6 +976,31 @@ def main():
         if good and lines:
             # The message a prover gets must be Lean's whole error, not its first line.
             has = len(message.split("\n")); say(has >= lines, "       its message is the whole error", "%d lines" % has, "at least %d" % lines, 0.0, "" if has >= lines else message[:110])
+    def tried(label, problem, raw, want, cut, budget=900, screen_code=True):
+        """A trial, as a check runs it. The challenge step and the answer step each get a copy of the goal of their
+        own, with every challenge and every answer taken out. Then comes what the verdict step does: the type of
+        the trial's theorem is read from the challenge's export first, a rejection by the answer step counts next,
+        and only then are the two exports judged. A challenge that could not be made is a fault, unless the answer
+        step named the reason."""
+        nonlocal n
+        n += 1; t0 = time.time(); c, out, p = os.path.join(work, "c-trial%d" % n), os.path.join(work, "a%d" % n), None
+        def bare(name):
+            g = os.path.join(work, name); shutil.copytree(goal, g, symlinks=True)
+            for d in TAKEN_OUT: shutil.rmtree(os.path.join(g, d), ignore_errors=True)
+            return g
+        g = bare("g%dc" % n)
+        try: p = make_challenge(g, problem, "cut_trial", c, cut=cut, bundle=raw, screen_code=screen_code)
+        except AssertionError as e: print("      challenge %-32s could not be made: %s" % ("%s (cut_trial)" % problem, " ".join(str(e).split())[:120]), flush=True)
+        else: print("      challenge %-32s fingerprint %s  export %d bytes  %.1fs" % ("%s (cut_trial)" % problem, p["fingerprint"][:16], p["export_bytes"], p["seconds"]), flush=True)
+        shutil.rmtree(g, ignore_errors=True); g = bare("g%da" % n)
+        rep = build_answer(g, problem, "cut_trial", raw, budget, out, screen_code=screen_code, cut=cut); shutil.rmtree(g, ignore_errors=True)
+        why = altered(os.path.join(c, "challenge.ndjson"), p) if p else None
+        if why: outcome, code, message = "rejected", "challenge_altered", why
+        elif rep["state"] == "rejected": outcome, code, message = "rejected", rep["reason_code"], rep["message"]
+        elif p is None: outcome, code, message = "fault", "challenge_job", "the challenge could not be made, and the answer step did not say why"
+        else: outcome, code, message = judge_exports(p, os.path.join(c, "challenge.ndjson"), os.path.join(out, "solution.ndjson"), budget)[:3]
+        good = (outcome, code) == tuple(want)
+        say(good, label, outcome, code, time.time() - t0, "" if good else "wanted %s/%s: %s" % (want[0], want[1], message[:110]))
     def ran(label, problem, kind, raw, marker, then_build):
         """Shows that a file the screen refuses does run code: built with the screen off, in a copy
         of the goal, it leaves its marker under .lake. Some need a second file to import them."""
@@ -691,6 +1019,12 @@ def main():
     for e in C["answers"]:
         if e.get("needs_sandbox") and NO_SANDBOX: print("skip  corpus %-39s it tests the sandbox, which is off" % e["file"], flush=True); continue
         if e.get("needs_limits") and not CGROUP: print("skip  corpus %-39s it tests a limit this machine does not set" % e["file"], flush=True); continue
+        if e["kind"] == "cut_trial":
+            # A trial's entry names the files of its bundle, the library's or null among them, and its cut with the new
+            # children. The bundle is put together here, as whoever serves a trial's bundle puts it together.
+            raw = json.dumps({k: open(os.path.join(base, e["bundle"][k]), "rb").read().decode("utf-8") if e["bundle"][k] else None for k in BUNDLE}).encode("utf-8")
+            trial = given_trial(e["problem"], e["cut"]["parent"], e["cut"]["children"], e["cut"]["theorem"], e["cut"]["new_children"])
+            tried("corpus " + e["file"], e["problem"], raw, (e["outcome"], e["reason_code"]), trial, budget=e.get("budget", 900), screen_code=e.get("screen", True)); continue
         # An entry's file is the corpus's own, or with `goal_file` an answer the goal itself holds. With `cut` the entry is
         # a cut that is in no manifest of the goal, judged from its parent, children and theorem as a check is given them.
         raw = open(os.path.join(goal, e["goal_file"]) if e.get("goal_file") else os.path.join(base, e["file"]), "rb").read()

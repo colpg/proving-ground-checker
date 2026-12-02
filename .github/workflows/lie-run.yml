@@ -29,6 +29,9 @@ env:
   CUT_PARENT: ""
   CUT_CHILDREN: ""
   CUT_THEOREM: ""
+  NEW_CHILDREN: ""
+  # The challenge job is given no bundle and no hash of one: only a trial's is. The verdict job sets its own.
+  ANSWER_SHA256: ""
   BUDGET: "300"
 
 jobs:
@@ -51,7 +54,7 @@ jobs:
         run: bash judge/deps.sh goal
       - name: Build the challenge and export it
         id: make
-        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --out "$RUNNER_TEMP/challenge"
+        run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" --bundle "$RUNNER_TEMP/bundle.json" --answer-sha256 "$ANSWER_SHA256" --out "$RUNNER_TEMP/challenge"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: challenge-${{ inputs.lie }}
@@ -146,7 +149,9 @@ jobs:
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
           python3 judge/judge.py verdict --plan "$RUNNER_TEMP/plan.json" --fingerprint "$FINGERPRINT" \
             --challenge "$RUNNER_TEMP/challenge/challenge.ndjson" --answer-dir "$RUNNER_TEMP/answer" \
-            --jobs "$JOBS" --submission "$SUBMISSION" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" > verdict.json
+            --jobs "$JOBS" --submission "$SUBMISSION" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" \
+            --kind "$ANSWER_KIND" --problem "$PROBLEM" \
+            --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" > verdict.json
           python3 -c "import json; v = json.load(open('verdict.json')); print(v['outcome'], v['reason_code'], '|', v.get('message', ''))"
       - name: Ask GitHub for a token bound to this verdict
         run: |

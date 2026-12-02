@@ -21,6 +21,13 @@
 #    `resource_limit`, and not as a file that does not build. The corpus job is the control: there
 #    the same answer, under the limit a check has, is accepted.
 #
+# 7. A trial of a cut proposal. A table of cases without Lean: what its inputs and its bundle may
+#    hold, its plan, the screen for a library and for statements, the steps that make its challenge,
+#    the type its theorem must have in the challenge's export, and the verdict for each way the jobs
+#    can end. The corpus job judges trials on the template, sound ones and ones that must be refused.
+#    And a job of its own runs trials through the three commands of a check, as the check workflow
+#    calls them.
+#
 # The corpus holds one file for each way a file can run code while it builds. Each must be refused
 # by the screen, and each must be shown to run code with the screen off. It also holds an answer
 # that fills the disk and one that takes all the memory, which must be rejections and not faults.
@@ -92,6 +99,8 @@ jobs:
         run: python3 judge/test_given_cut.py
       - name: How a build that the limit on processes stopped is read
         run: python3 judge/test_process_limit.py
+      - name: A trial of a cut proposal, with stand-ins for the steps that build
+        run: python3 judge/test_cut_trial.py
       - name: The workflow whose answer job lies still copies the real one, and the goal check keeps the same separation
         run: python3 judge/test_wiring.py
 
@@ -129,6 +138,25 @@ jobs:
           sound = r["controls"]["good"][0] == "accepted" and r["controls_after"]["good"][0] == "accepted"
           sys.exit(0 if good and sound else "an answer that met the limit on processes must be a rejection, resource_limit, with the controls passing")
           ' "$RUNNER_TEMP/answer/answer.json"
+
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the goal template at its pinned commit
+        run: |
+          set -euo pipefail
+          git init -q goal
+          git -C goal fetch -q --depth 1 "https://github.com/${TEMPLATE_REPOSITORY}.git" "$TEMPLATE_COMMIT"
+          git -C goal checkout -q FETCH_HEAD
+          test "$(git -C goal rev-parse HEAD)" = "$TEMPLATE_COMMIT"
+      - name: Install the goal's Lean release and let the sandbox start
+        run: bash judge/setup.sh goal
+      - name: Trials of a cut proposal, through the three commands of a check
+        run: python3 judge/test_trial_run.py --goal goal
 
   goal-check:
     runs-on: ubuntu-24.04
