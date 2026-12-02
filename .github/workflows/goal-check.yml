@@ -64,6 +64,12 @@ on:
         required: false
         default: "1500"
         type: string
+      build:
+        description: Whether the plain build of every answer is run. With "skip" it is left out, and the report says so. A nightly check always builds
+        required: false
+        default: all
+        type: choice
+        options: [all, skip]
 
 permissions:
   contents: read
@@ -79,6 +85,7 @@ env:
   CHECK_KIND: ${{ inputs.check_kind }}
   EXTRA_CUTS: ${{ inputs.extra_cuts }}
   BUDGET: ${{ inputs.budget_seconds }}
+  BUILD: ${{ inputs.build }}
 
 jobs:
   fingerprints:
@@ -128,6 +135,8 @@ jobs:
         run: python3 judge/goal_check.py fingerprints --goal goal --total-seconds 5400
 
   build:
+    # Left out when the caller asked for that. The report job reads the same input, and not this job's word, to say so.
+    if: ${{ inputs.build != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -201,7 +210,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 judge/goal_check.py report --build "$RUNNER_TEMP/build/build.json" --jobs "$JOBS" > goal-check.json
-          python3 -c "import json; r = json.load(open('goal-check.json')); print(r['outcome'], r['reason_code'], '|', r.get('message', ''), '|', len(r['fingerprints']), 'fingerprints,', len(r['not_building']), 'answer files listed as not building')"
+          python3 -c "import json; r = json.load(open('goal-check.json')); print(r['outcome'], r['reason_code'], '|', r.get('message', ''), '|', len(r['fingerprints']), 'fingerprints,', len(r['not_building']), 'answer files listed as not building', '(the plain build was left out, as asked)' if (r.get('plain_build') or {}).get('skipped') else '')"
       - name: Ask GitHub for a token bound to this report
         run: |
           set -euo pipefail

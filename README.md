@@ -382,7 +382,7 @@ can vouch for the other's file. `judge/verify_token.py --kind goal-check` checks
 
 | Outcome | Means |
 | --- | --- |
-| `passed` | Every challenge was built and exported, and the plain build ran to its end. The report gives `fingerprints`, `negation_fingerprints` and `cut_fingerprints`, and lists the answer files that did not build in `not_building` |
+| `passed` | Every challenge was built and exported, and the plain build ran to its end or was left out because the caller asked. The report gives `fingerprints`, `negation_fingerprints` and `cut_fingerprints`, and lists the answer files that did not build in `not_building` |
 | `failed` | The goal cannot be checked as it is at this commit. The report gives no fingerprint |
 | `fault` | A control misbehaved, or a job did not finish. It says nothing about the goal |
 
@@ -406,6 +406,24 @@ either fails the outcome is a fault.
 
 The `fingerprints` job removes `Proofs/` and `Cuts/` before anything is installed. A statement
 that needed an answer in order to build would fail there, as it should.
+
+**Leaving the plain build out.** A goal check takes an input `build`, which is `all` when nothing
+is said. With `skip` the `build` job does not run, so no answer is built, and the check ends when
+the challenges are made. This is for a caller that needs the fingerprints now and has the answers
+built at another time: on a goal with many answers the build of every one of them is most of what
+a goal check takes. Nothing about the answers is learned from such a check. A check of the kind
+`nightly` cannot ask for it, since that is the check that finds an answer which stopped building.
+
+The report says which of the two happened, under `plain_build`:
+
+| `plain_build` | Means |
+| --- | --- |
+| `{"did_not_build": n, "not_reached": m}` | The build ran. `not_building` lists those files, and a file that is not listed built |
+| `{"skipped": true}` | The build was left out, as asked. `not_building` is empty and says nothing: no answer was built, and none is known to build at this commit |
+
+Whether the build was left out is read from the input and from how GitHub says the `build` job
+ended. If `skip` was asked and that job ran all the same, or did not end as skipped, the outcome
+is a fault and the report gives no fingerprint.
 
 **Cuts that are given beside the goal's own.** A goal check takes one more input, `extra_cuts`: a
 JSON list of at most 200 cuts that are in no manifest of the goal, each

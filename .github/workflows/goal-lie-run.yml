@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 judge/goal_check.py report --build "$RUNNER_TEMP/build/build.json" --jobs "$JOBS" > goal-check.json
-          python3 -c "import json; r = json.load(open('goal-check.json')); print(r['outcome'], r['reason_code'], '|', r.get('message', ''), '|', len(r['fingerprints']), 'fingerprints,', len(r['not_building']), 'answer files listed as not building')"
+          python3 -c "import json; r = json.load(open('goal-check.json')); print(r['outcome'], r['reason_code'], '|', r.get('message', ''), '|', len(r['fingerprints']), 'fingerprints,', len(r['not_building']), 'answer files listed as not building', '(the plain build was left out, as asked)' if (r.get('plain_build') or {}).get('skipped') else '')"
       - name: Ask GitHub for a token bound to this report
         run: |
           set -euo pipefail

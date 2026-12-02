@@ -135,6 +135,11 @@ R = G.report(outputs(F), BOTH, B)
 said(R["outcome"] == "passed" and R["fingerprints"] == F["fingerprints"] and R["not_building"] == [] and "fault_kind" not in R and R["judge"]["lean"], "report: passed, with the fingerprints and no file listed", R["judge"]["lean"])
 R = G.report(outputs(F), BOTH, B2)
 said(R["outcome"] == "passed" and R["not_building"] == [victim], "report: passed, with the answer that does not build listed", str(R["not_building"]))
+# The plain build left out: the same fingerprints, no answer named, and the report says that none was built.
+R = G.report(dict(outputs(F), BUILD="skip"), dict(BOTH, build="skipped"), None)
+said(R["outcome"] == "passed" and R["fingerprints"] == F["fingerprints"] and R["not_building"] == [] and R.get("plain_build") == {"skipped": True}, "report: passed with the same fingerprints when the plain build is left out, and it says so", str(R.get("plain_build")))
+R = G.report(dict(outputs(F), BUILD="skip"), BOTH, B2)
+said((R["outcome"], R["reason_code"]) == ("fault", "build_job") and not R["fingerprints"], "report: a fault when the build was to be left out and its job ran", "%s %s" % (R["outcome"], R["reason_code"]))
 R = G.report(outputs(F2), BOTH, B)
 said(R["outcome"] == "failed" and R["reason_code"] == "challenge_does_not_build" and not R["fingerprints"] and not R["not_building"], "report: failed, with no fingerprint, when a statement no longer exists", R["message"][:70])
 
