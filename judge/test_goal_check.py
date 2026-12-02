@@ -242,6 +242,12 @@ REPORT = [
     ("a fingerprint under a name that is no identifier", env(FINGERPRINTS=json.dumps({"A b": "1" * 64})), BOTH, done(), ("fault", "fingerprints_output", "machine"), []),
     ("negations that did not arrive", env(NEGATIONS=""), BOTH, done(), ("fault", "fingerprints_output", "machine"), []),
     ("a nightly check", env(CHECK_KIND="nightly"), BOTH, done(not_building=["Proofs/a.lean"]), ("passed", "passed", None), ["Proofs/a.lean"]),
+    ("the plain build left out, as asked", env(BUILD="skip"), dict(BOTH, build="skipped"), None, ("passed", "passed", None), []),
+    ("  left out as asked, and the build job ran all the same and named an answer", env(BUILD="skip"), BOTH, done(not_building=["Proofs/a.lean"]), ("fault", "build_job", "machine"), []),
+    ("  left out as asked, and the build job failed", env(BUILD="skip"), dict(BOTH, build="failure"), None, ("fault", "build_job", "machine"), []),
+    ("  left out as asked, and a challenge does not build", env(BUILD="skip", STATE="failed", REASON="challenge_does_not_build"), dict(BOTH, build="skipped"), None, ("failed", "challenge_does_not_build", None), []),
+    ("the build job skipped, and nobody asked for that", ENV, dict(BOTH, build="skipped"), None, ("fault", "build_job", "answer_side"), []),
+    ("the build asked for by name", env(BUILD="all"), BOTH, done(not_building=["Proofs/a.lean"]), ("passed", "passed", None), ["Proofs/a.lean"]),
 ]
 for label, e, jobs, build, want, listed in REPORT:
     R = json.loads(json.dumps(G.report(e, jobs, build)))
@@ -254,6 +260,12 @@ R = G.report(ENV, BOTH, done())
 said(R["cut_fingerprints"] == CUTS and R["judge"] == {"lean": "Lean (version 4.36.0)"} and R["check"] == ENV["CHECK"] and R["goal"] == {"repository": ENV["PG_GOAL_REPOSITORY"], "commit": "c" * 40},
      "report:   it carries the check, the goal, the Lean release and the cuts' fingerprints", "")
 said(R["extra_cuts"] == {"fingerprints": {}, "refused": []}, "report:   and with no cut given, it says nothing of any", str(R["extra_cuts"]))
+said(R["plain_build"] == {"did_not_build": 0, "not_reached": 0}, "report:   a plain build that ran is counted, and is not called skipped", str(R["plain_build"]))
+S = G.report(ENV, BOTH, done(skipped=True, plain_build={"skipped": True}, state="done"))
+said(S["outcome"] == "passed" and S["plain_build"] == {"did_not_build": 0, "not_reached": 0}, "report:   a build job that says of itself that it was left out is not believed", str(S.get("plain_build")))
+S = G.report(env(BUILD="skip"), dict(BOTH, build="skipped"), done(not_building=["Proofs/a.lean"]))
+said(S["plain_build"] == {"skipped": True} and S["not_building"] == [] and S["fingerprints"] == FP and S["cut_fingerprints"] == CUTS,
+     "report:   a plain build left out is called skipped, names no answer, and the fingerprints are all there", str(S.get("plain_build")))
 # ---- the report, when cuts were given ----
 ASKED = json.dumps([X("x1"), X("x2")]); XFP = {"x1": "6" * 64}; XNO = [{"id": "x2", "reason_code": "unreadable", "message": "FileNotFoundError: no such problem"}]
 genv = lambda **kw: env(**dict(dict(EXTRA_CUTS=ASKED, EXTRA=json.dumps(XFP), EXTRA_REFUSED=json.dumps(XNO)), **kw))
@@ -339,7 +351,9 @@ INPUTS = [("every input as The Colony sends it", {}, 0), ("a nightly check with 
           ("a repository with no owner", {"PG_GOAL_REPOSITORY": "goal"}, 2), ("a repository that is an address", {"PG_GOAL_REPOSITORY": "https://github.com/a/b"}, 2),
           ("a commit of 39 digits", {"PG_GOAL_COMMIT": "c" * 39}, 2), ("a commit that is a branch", {"PG_GOAL_COMMIT": "master"}, 2),
           ("a check kind of its own", {"CHECK_KIND": "weekly"}, 2), ("a budget below 60", {"BUDGET": "59"}, 2), ("a budget above 1500", {"BUDGET": "1501"}, 2),
-          ("a budget that is not a number", {"BUDGET": "15m"}, 2), ("a budget with a leading zero", {"BUDGET": "0900"}, 2)]
+          ("a budget that is not a number", {"BUDGET": "15m"}, 2), ("a budget with a leading zero", {"BUDGET": "0900"}, 2),
+          ("the plain build left out", {"BUILD": "skip"}, 0), ("the plain build asked for by name", {"BUILD": "all"}, 0), ("a build of some other kind", {"BUILD": "some"}, 2),
+          ("a build that is a command", {"BUILD": "$(id)"}, 2), ("a nightly check with the build left out", {"CHECK_KIND": "nightly", "BUILD": "skip"}, 2)]
 for label, change, want in INPUTS:
     rc = subprocess.run(["bash", os.path.join(HERE, "goal_inputs.sh")], env=dict({"PATH": os.environ["PATH"]}, **dict(GOOD, **change)), capture_output=True, text=True)
     said(rc.returncode == want, "inputs: " + label, rc.stdout.strip()[:40])

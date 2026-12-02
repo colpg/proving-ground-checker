@@ -11,6 +11,10 @@ set -euo pipefail
 [[ "${CHECK_KIND:-}" =~ ^(sync|nightly)$ ]] || { echo "check_kind"; exit 2; }
 [[ "${BUDGET:-}" =~ ^[1-9][0-9]{1,3}$ ]] || { echo "budget_seconds"; exit 2; }
 [ "$BUDGET" -ge 60 ] && [ "$BUDGET" -le 1500 ] || { echo "budget_seconds"; exit 2; }
+# The plain build of every answer may be left out by a sync. A nightly check is the one that finds an answer
+# that stopped building, so it always builds.
+[[ "${BUILD:-all}" =~ ^(all|skip)$ ]] || { echo "build"; exit 2; }
+[ "${BUILD:-all}" = skip ] && [ "$CHECK_KIND" = nightly ] && { echo "build"; exit 2; }
 # The cuts that are given beside the goal's own, if any: read by the reader the goal check itself uses.
 JUDGE="$(cd "$(dirname "$0")" && pwd)" python3 -c '
 import os, sys

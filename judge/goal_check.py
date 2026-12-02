@@ -277,6 +277,15 @@ def report(env, jobs, build):
     extra, refused = read_map(env.get("EXTRA") or "{}"), read_refused(env.get("EXTRA_REFUSED") or "[]")
     if asked is None or extra is None or refused is None or sorted(list(extra) + [r["id"] for r in refused]) != sorted(asked):
         return end("fault", "fingerprints_output", "what was found of the cuts that were given did not arrive as its job gave it")
+    if env.get("BUILD") == "skip":
+        # The caller asked for the plain build to be left out (the input `build`, which every job matched against its
+        # pattern). Then the build job must have ended as skipped. The report says that no answer was built, in a
+        # field of its own, so that an empty list is not read as "every answer builds". Nothing the build job could
+        # have written is read here.
+        if jobs.get("build") != "skipped":
+            return end("fault", "build_job", "the plain build was to be left out, and its job did not end as skipped")
+        R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused}, not_building=[], plain_build={"skipped": True})
+        return end("passed", "passed", said)
     lists = [build.get(k) for k in ("not_building", "not_reached")] if isinstance(build, dict) else []
     if jobs.get("build") != "success" or not lists or build.get("kind") != BUILD_KIND or build.get("state") != "done" or not all(isinstance(l, list) for l in lists):
         return end("fault", "build_job", "the plain build of the goal's answers did not finish", "answer_side")

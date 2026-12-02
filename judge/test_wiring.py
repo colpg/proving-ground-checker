@@ -91,6 +91,14 @@ FROM = {"STATE": "state", "REASON": "reason_code", "MESSAGE": "message", "LEAN":
 same("goal check: what the report job believes comes from the fingerprints job's outputs", {k: (gr.get("env") or {}).get(k) for k in FROM}, {k: "${{ needs.fingerprints.outputs.%s }}" % v for k, v in FROM.items()})
 same("  and the fingerprints job gives each of them", sorted(gf.get("outputs") or {}), sorted(FROM.values()))
 same("  and the build job gives no output at all", gb.get("outputs", {}), {})
+# The plain build may be left out. Whether it was is read from the input, which the caller chose, and from how GitHub
+# says the build job ended: never from anything the build job wrote.
+ins = (goal.get(True) or goal.get("on"))["workflow_dispatch"]["inputs"]
+same("goal check: the input `build` is a choice of two, and builds when nothing is said", (ins["build"].get("type"), ins["build"].get("options"), ins["build"].get("default"), ins["build"].get("required")), ("choice", ["all", "skip"], "all", False))
+same("  and the build job is left out for the one word and for no other", gb.get("if"), "${{ inputs.build != 'skip' }}")
+same("  and every job reads the word from the input", ((goal.get("env") or {}).get("BUILD"), "BUILD" in (gr.get("env") or {}), "BUILD" in (gb.get("env") or {}), "BUILD" in (gf.get("env") or {})), ("${{ inputs.build }}", False, False, False))
+same("  and the report job is told how the build job ended by GitHub", (gr.get("env") or {}).get("JOBS"), "fingerprints=${{ needs.fingerprints.result }},build=${{ needs.build.result }}")
+same("  and it fetches the build job's report only when that job succeeded", step(gr, "Fetch the build job's report").get("if"), "${{ needs.build.result == 'success' }}")
 names = lambda job: [s.get("name") for s in job["steps"]]
 TAKE = "Take every answer out of the goal"
 same("goal check: the fingerprints job takes every answer out as soon as the goal is fetched", after(names(gf), "Fetch the goal at its commit"), [TAKE])
