@@ -117,6 +117,28 @@ same("check: a cut that is given reaches every job from the three inputs", {k: (
 CUT_OPTIONS = '--cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM"'
 same("  and the challenge job and the answer job both hand them to the judge", [CUT_OPTIONS in str(step(check["jobs"][j], s).get("run")) for j, s in (("challenge", "Build the challenge"), ("answer", "Run the controls, build"))], [True, True])
 
+# ---- a trial of a cut proposal ----
+# A trial's challenge imports the statements its proposal brings. So the challenge job is given the trial's bundle, and
+# for no other kind of answer is it given anything but the goal. Both jobs that build take every challenge and every
+# answer out of the goal first, and all three jobs hand the judge what the run was asked for.
+ONLY_TRIAL = "${{ inputs.answer_kind == 'cut_trial' }}"; TAKE_OUT = "Take every challenge and every answer out of the goal, for a trial"; BUNDLE = "Fetch the bundle of a trial"
+cc, ca = check["jobs"]["challenge"], check["jobs"]["answer"]
+same("trial: the kinds of answer a check takes", (check.get(True) or check.get("on"))["workflow_dispatch"]["inputs"]["answer_kind"]["options"], ["proof", "refutation", "cut", "cut_trial"])
+same("trial: its new children reach every job from the input", (check.get("env") or {}).get("NEW_CHILDREN"), "${{ inputs.new_children }}")
+same("  and no job sets them for itself", [k for j in (cc, ca, cv) for k in (j.get("env") or {}) if k == "NEW_CHILDREN"], [])
+same("trial: the challenge job and the answer job take the challenges and the answers out as soon as the goal is fetched", [after(names(j), "Fetch the goal at its commit") for j in (cc, ca)], [[TAKE_OUT]] * 2)
+same("  by removing Problems/, Proofs/ and Cuts/", [step(j, TAKE_OUT).get("run") for j in (cc, ca)], ["rm -rf goal/Problems goal/Proofs goal/Cuts"] * 2)
+same("  and for a trial only", [step(j, TAKE_OUT).get("if") for j in (cc, ca)], [ONLY_TRIAL] * 2)
+same("trial: the challenge job fetches the bundle just before it builds the challenge", after(names(cc), BUNDLE), ["Build the challenge and export it"])
+same("  and for a trial only: for no other answer is that job given anything but the goal", step(cc, BUNDLE).get("if"), ONLY_TRIAL)
+same("  and nothing else in that job reaches for the answer's address", [s_.get("name") for s_ in cc["steps"] if "ANSWER_URL" in str(s_.get("run", ""))], [BUNDLE])
+same("  as the answer job fetches the answer, into a file of another name", step(cc, BUNDLE).get("run"), (step(ca, "Fetch the answer").get("run") or "").replace("answer.lean", "bundle.json"))
+TRIAL_OPTION = '--new-children "$NEW_CHILDREN"'
+same("trial: all three jobs hand the new children to the judge", [TRIAL_OPTION in str(step(check["jobs"][j], s).get("run")) for j, s in (("challenge", "Build the challenge"), ("answer", "Run the controls, build"), ("verdict", "Run the controls, judge"))], [True] * 3)
+same("  and the challenge job hands it the bundle and the hash it must have", '--bundle "$RUNNER_TEMP/bundle.json" --answer-sha256 "$ANSWER_SHA256"' in str(step(cc, "Build the challenge").get("run")), True)
+same("  and the verdict job is told what the run was asked for, and does not take it from another job", all(o in str(step(cv, "Run the controls, judge").get("run")) for o in ('--kind "$ANSWER_KIND"', '--problem "$PROBLEM"', CUT_OPTIONS)), True)
+same("trial: the copy whose answer job lies names the inputs the challenge step and the verdict step read", [(lie.get("env") or {}).get(k) for k in ("NEW_CHILDREN", "CUT_PARENT", "CUT_CHILDREN", "CUT_THEOREM")], [""] * 4)
+
 
 # ---- goal-lie-run.yml still copies goal-check.yml where the goal-lies test rests on it ----
 glie = load("goal-lie-run.yml"); lf, ll, lr = glie["jobs"]["fingerprints"], glie["jobs"]["liar"], glie["jobs"]["report"]

@@ -40,8 +40,9 @@ said(judge.given_cut("", "", "") is None, "inputs: none of the three given is no
 said(judge.given_cut("a", "b,c", "G.a_by_b_c") == SAME, "inputs: a parent, two children with a comma between them, and a name are a cut")
 said(judge.given_cut("a", ["b", "c"], "G.a_by_b_c") == SAME, "inputs: the children may be a list as well")
 said(len(judge.given_cut("a", ",".join("k%d" % i for i in range(12)), "G.x")["children"]) == 12, "inputs: twelve children are a cut")
+said(judge.given_cut("a", "b", "G.x") == {"parent": "a", "children": ["b"], "theorem": "G.x"}, "inputs: one child is a cut")
 BAD = [("only a parent", ("a", "", "")), ("only children", ("", "b,c", "")), ("only a theorem", ("", "", "G.x")), ("no theorem", ("a", "b,c", "")), ("no parent", ("", "b,c", "G.x")),
-       ("one child", ("a", "b", "G.x")), ("thirteen children", ("a", ",".join("k%d" % i for i in range(13)), "G.x")), ("a child named twice", ("a", "b,c,b", "G.x")),
+       ("a parent and a theorem and no child", ("a", "", "G.x")), ("thirteen children", ("a", ",".join("k%d" % i for i in range(13)), "G.x")), ("a child named twice", ("a", "b,c,b", "G.x")),
        ("a child that is the parent", ("a", "b,a", "G.x")), ("a parent that is no identifier", ("A", "b,c", "G.x")), ("a child that is no identifier", ("a", "b,C", "G.x")),
        ("an empty child", ("a", "b,,c", "G.x")), ("a comma at the end", ("a", "b,c,", "G.x")), ("a space after the comma", ("a", "b, c", "G.x")), ("a child that is a path", ("a", "b,../c", "G.x")),
        ("a theorem that is more than a name", ("a", "b,c", "G.x := sorry")), ("a theorem with a space", ("a", "b,c", "G.x y")), ("a theorem with a line break", ("a", "b,c", "G.x\ntheorem G.y")),
@@ -63,9 +64,10 @@ said(given.get("cut") == SAME and "cut" not in judge.plan(goal, "a", "proof"), "
 other = judge.plan(goal, "outside_cut", "cut", dict(SAME, children=["c", "b"]))
 said("(h1 : G.c.Statement) (h2 : G.b.Statement)" in other["challenge_text"] and other["challenge_text"] != given["challenge_text"], "plan: the hypotheses are in the order the children were given")
 said("(h3 : G.d.Statement)" in judge.plan(goal, "outside_cut", "cut", dict(SAME, children=["b", "c", "d"]))["challenge_text"], "plan: three children make three hypotheses")
+said(judge.plan(goal, "outside_cut", "cut", dict(SAME, children=["b"]))["challenge_text"] == "import G.Statements\n\ntheorem G.a_by_b_c (h1 : G.b.Statement) : G.a.Statement := sorry\n", "plan: one child makes one hypothesis")
 PLAN_BAD = [("an id that names a cut of the goal's own", ("own", "cut", SAME)), ("a child the goal does not have", ("outside_cut", "cut", dict(SAME, children=["b", "nope"]))),
             ("a parent the goal does not have", ("outside_cut", "cut", dict(SAME, parent="nope"))), ("an id that is no identifier", ("Agent Cut", "cut", SAME)), ("an id that is a path", ("../own", "cut", SAME)),
-            ("a cut given with a proof", ("a", "proof", SAME)), ("a cut given with a refutation", ("a", "refutation", SAME)), ("one child", ("outside_cut", "cut", dict(SAME, children=["b"]))),
+            ("a cut given with a proof", ("a", "proof", SAME)), ("a cut given with a refutation", ("a", "refutation", SAME)), ("no child", ("outside_cut", "cut", dict(SAME, children=[]))),
             ("a child named twice", ("outside_cut", "cut", dict(SAME, children=["b", "b"]))), ("a child that is the parent", ("outside_cut", "cut", dict(SAME, children=["a", "b"]))),
             ("a theorem that is more than a name", ("outside_cut", "cut", dict(SAME, theorem="G.x := sorry"))), ("a cut with nothing in it", ("outside_cut", "cut", {})),
             ("a cut with no theorem", ("outside_cut", "cut", {"parent": "a", "children": ["b", "c"]}))]
@@ -86,7 +88,7 @@ CUT = {"CUT_PARENT": "a", "CUT_CHILDREN": "b,c", "CUT_THEOREM": "G.a_by_b_c"}
 INPUTS = [("a cut of the goal's own: none of the three", {}, 0), ("a proof: none of the three", {"ANSWER_KIND": "proof"}, 0), ("the three as empty texts", {"CUT_PARENT": "", "CUT_CHILDREN": "", "CUT_THEOREM": ""}, 0),
           ("a cut that is given", CUT, 0), ("a cut that is given, with twelve children", dict(CUT, CUT_CHILDREN=",".join("k%d" % i for i in range(12))), 0),
           ("a cut given with a proof", dict(CUT, ANSWER_KIND="proof"), 2), ("a cut given with a refutation", dict(CUT, ANSWER_KIND="refutation"), 2),
-          ("a parent alone", {"CUT_PARENT": "a"}, 2), ("children alone", {"CUT_CHILDREN": "b,c"}, 2), ("a theorem alone", {"CUT_THEOREM": "G.x"}, 2), ("one child", dict(CUT, CUT_CHILDREN="b"), 2),
+          ("a parent alone", {"CUT_PARENT": "a"}, 2), ("children alone", {"CUT_CHILDREN": "b,c"}, 2), ("a theorem alone", {"CUT_THEOREM": "G.x"}, 2), ("a cut that is given, with one child", dict(CUT, CUT_CHILDREN="b"), 0), ("a parent and a theorem and no child", dict(CUT, CUT_CHILDREN=""), 2),
           ("thirteen children", dict(CUT, CUT_CHILDREN=",".join("k%d" % i for i in range(13))), 2), ("a child named twice", dict(CUT, CUT_CHILDREN="b,b"), 2), ("a child that is the parent", dict(CUT, CUT_CHILDREN="a,b"), 2),
           ("children that are a command", dict(CUT, CUT_CHILDREN="b,$(id)"), 2), ("a theorem that is a command", dict(CUT, CUT_THEOREM="$(id)"), 2), ("a theorem that is more than a name", dict(CUT, CUT_THEOREM="G.x := sorry"), 2),
           ("a theorem that is an option of the judge", dict(CUT, CUT_THEOREM="--out"), 2), ("a parent that is an option of the judge", dict(CUT, CUT_PARENT="--goal"), 2)]
@@ -97,7 +99,7 @@ for label, change, want in INPUTS:
 # ---- the judge's command line hands the three on, and an empty one is no cut ----
 import argparse  # noqa: E402
 src = open(os.path.join(HERE, "judge.py"), encoding="utf-8").read()
-said(src.count('cut=given_cut(A.cut_parent, A.cut_children, A.cut_theorem)') == 2, "command line: the challenge step and the answer step both read the three options")
+said(src.count("cut=given()") == 2 and src.count("return given_cut(A.cut_parent, A.cut_children, A.cut_theorem)") == 1, "command line: the challenge step and the answer step both read the three options")
 plan_file = os.path.join(tmp, "plan.json"); json.dump(dict({k: given.get(k) for k in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "cut")}, fingerprint="0" * 64), open(plan_file, "w"))
 v = subprocess.run([sys.executable, os.path.join(HERE, "judge.py"), "verdict", "--plan", plan_file, "--fingerprint", "0" * 64, "--challenge", os.path.join(tmp, "none.ndjson"), "--answer-dir", tmp, "--jobs", "challenge=failure,answer=success"],
                    capture_output=True, text=True, env={"PATH": os.environ["PATH"]})

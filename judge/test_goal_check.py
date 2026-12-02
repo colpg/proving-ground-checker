@@ -152,7 +152,7 @@ for label, kw, state in [("a goal that failed says nothing of them", dict(fail={
     said(F["state"] == state and none(F) and F["extra_cut_fingerprints"] == {} and F["extra_cuts_refused"] == [], "given cuts: " + label, F["state"])
 # The reader of the input. Each of these must be refused before any job goes on.
 GIVEN_BAD = [("not JSON", "{"), ("not a list", "{}"), ("a cut that is no object", "[1]"), ("a field too many", json.dumps([dict(X("x1"), more=1)])), ("a field too few", json.dumps([{"id": "x1", "parent": "a", "children": ["b", "d"]}])),
-             ("an id that is no identifier", json.dumps([X("X 1")])), ("an id given twice", json.dumps([X("x1"), X("x1")])), ("one child", json.dumps([X("x1", children=("b",))])),
+             ("an id that is no identifier", json.dumps([X("X 1")])), ("an id given twice", json.dumps([X("x1"), X("x1")])), ("no child", json.dumps([X("x1", children=())])),
              ("thirteen children", json.dumps([X("x1", children=["k%d" % i for i in range(13)])])), ("a child named twice", json.dumps([X("x1", children=("b", "b"))])),
              ("a child that is the parent", json.dumps([X("x1", children=("a", "b"))])), ("children that are a string", json.dumps([dict(X("x1"), children="b,d")])),
              ("a theorem that is more than a name", json.dumps([X("x1", theorem="G.x := sorry")])), ("a theorem with a line break", json.dumps([X("x1", theorem="G.x\ntheorem y")])),
@@ -163,6 +163,7 @@ for label, text in GIVEN_BAD:
     except AssertionError as e: refused_ = str(e)
     said(refused_ is not None, "given cuts: the input is refused for " + label, (refused_ or "READ")[:60])
 said(G.read_extra_cuts("") == [] and G.read_extra_cuts(json.dumps([X("x1"), X("x2", children=["k%d" % i for i in range(12)])]))[1]["children"][11] == "k11", "given cuts: no input is no cut, and twelve children are read", "")
+said(G.read_extra_cuts(json.dumps([X("x1", children=("b",))])) == [X("x1", children=("b",))], "given cuts: one child is read", "")
 
 full = goal(extra=[("Proofs/a.lean", "x"), ("Proofs/b_neg.lean", "x"), ("Cuts/c.lean", "x"), ("Proofs/README.md", "x"), ("Proofs/Odd Name.lean", "x"), ("Proofs/sub/deep.lean", "x")])
 stand_in(); B = quiet(G.plain_build, full, 60, 600)
@@ -332,7 +333,7 @@ said(bool(L.wrong_with("honest", honest, "the token's aud is another", LENV)), "
 GOOD = {"CHECK": ENV["CHECK"], "PG_GOAL_REPOSITORY": "colpg/proving-ground-goal-template", "PG_GOAL_COMMIT": "c" * 40, "CHECK_KIND": "sync", "BUDGET": "1500"}
 INPUTS = [("every input as The Colony sends it", {}, 0), ("a nightly check with the smallest budget", {"CHECK_KIND": "nightly", "BUDGET": "60"}, 0),
           ("two cuts given beside the goal's own", {"EXTRA_CUTS": ASKED}, 0), ("an empty list of given cuts", {"EXTRA_CUTS": "[]"}, 0), ("given cuts that are no input at all", {"EXTRA_CUTS": ""}, 0),
-          ("given cuts that are not JSON", {"EXTRA_CUTS": "[{"}, 2), ("a given cut with one child", {"EXTRA_CUTS": json.dumps([X("x1", children=("b",))])}, 2),
+          ("given cuts that are not JSON", {"EXTRA_CUTS": "[{"}, 2), ("a given cut with one child", {"EXTRA_CUTS": json.dumps([X("x1", children=("b",))])}, 0), ("a given cut with no child", {"EXTRA_CUTS": json.dumps([X("x1", children=())])}, 2),
           ("a given cut whose theorem is a command", {"EXTRA_CUTS": json.dumps([X("x1", theorem="$(id)")])}, 2), ("a given cut whose id is a path", {"EXTRA_CUTS": json.dumps([X("../x")])}, 2),
           ("a check with a space in it", {"CHECK": "a b"}, 2), ("a check that is a command", {"CHECK": "$(id)"}, 2), ("no check", {"CHECK": ""}, 2),
           ("a repository with no owner", {"PG_GOAL_REPOSITORY": "goal"}, 2), ("a repository that is an address", {"PG_GOAL_REPOSITORY": "https://github.com/a/b"}, 2),
