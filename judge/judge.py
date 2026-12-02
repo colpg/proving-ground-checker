@@ -52,9 +52,10 @@ out, and each makes the trial's challenge in the same way. The cut's challenge i
 children, which is the control: if that fails, the failure is the goal's. Then the library and the statements are
 written as Cuts/<id>/Library.lean and Cuts/<id>/Statements.lean, beside where the implication goes, and built, and
 the challenge is built over them: a cut's challenge that also imports Cuts.<id>.Statements, a new child's hypothesis
-being the name given for it. The theorem is ProvingGround.Cuts.<id>. The answer step then builds the implication as
-a cut's. The verdict of a trial rests on the challenge's export, not on its text: the theorem must have exactly the
-type S1 → ... → Sn → P there, each a bare constant of the expected name, or the trial is rejected.
+being the name given for it. The theorem is ProvingGround.Cuts.<id>. The goal's own statements are exported from the
+control and again from the challenge, and the two exports must be the same bytes. The answer step then builds the
+implication as a cut's. The verdict of a trial rests on the challenge's export, not on its text: the theorem must
+have exactly the type S1 → ... → Sn → P there, each a bare constant of the expected name, or the trial is rejected.
 
 `corpus` runs all three steps on one machine: every answer already in the goal must be accepted, and
 every file the corpus lists must draw the finding the corpus names.
@@ -463,9 +464,10 @@ def plan(goal, problem, kind, cut=None):
     return made
 
 
-def export_command(module, p):
-    """Lean's own exporter on one module: the theorem, the axioms, and all they reach."""
-    return ["lake", "env", "leanexport", module, "--"] + (QUOT if "Quot.sound" in p["axioms"] else []) + [p["theorem"]] + p["axioms"] + PRIMITIVES
+def export_command(module, p, roots=None):
+    """Lean's own exporter on one module: the theorem, the axioms, and all they reach. With `roots`, those
+    constants stand in the theorem's place."""
+    return ["lake", "env", "leanexport", module, "--"] + (QUOT if "Quot.sound" in p["axioms"] else []) + (roots or [p["theorem"]]) + p["axioms"] + PRIMITIVES
 
 
 def export(goal, module, p, path, timeout=900, watch=None):
@@ -601,9 +603,16 @@ def trial_challenge(goal, p, texts, exp, step, screen_code=True):
     raises. Then the library and the statements are written as modules of the cut's own and each is built, the
     challenge is built over them, and it is exported.
 
+    The goal's own statements must be in the trial's challenge what they are in the goal alone. So the parent's
+    statement and the statements of the children that are problems of the goal are exported, with all they
+    reach, from the control, before any text of the proposal is built, and again from the challenge. The two
+    exports must be the same bytes.
+
     Returns None, or why the proposal's texts did not get through, as (reason code, message, log tail) or as the
     refusal `step` gave."""
     rel = lambda module: os.path.join(goal, module.replace(".", "/") + ".lean")
+    own = list(dict.fromkeys([p["trial"]["conclusion"]] + [h for k, h in zip(p["cut"]["children"], p["trial"]["hypotheses"]) if k not in p["cut"]["new_children"]]))
+    alone, over = exp + ".goal-alone", exp + ".goal-in-trial"
     overlay = [(k, "Cuts.%s.%s" % (p["problem"], k.capitalize()), texts[k]) for k in ("library", "statements") if texts[k] is not None]
     for k, _, raw in overlay:
         bad = screen(raw, None, code=screen_code, overlay=True)
@@ -616,19 +625,29 @@ def trial_challenge(goal, p, texts, exp, step, screen_code=True):
     said = lambda lead, text: (lead + "\n" + whole_error(text, "")).strip()
     rc, text, stop = build(p["challenge_module"], p["control_text"].encode("utf-8"))
     assert rc == 0 and not stop, "the cut's challenge does not build without its new children (exit %s): %s" % (rc, first_error(text, text.strip()[-300:]))
-    os.unlink(rel(p["challenge_module"]))
-    for k, module, raw in overlay:
-        rc, text, stop = build(module, raw)
+    try:
+        rc, text, stop = step(export_command(p["challenge_module"], p, own), stdout_to=alone)
+        assert rc == 0 and not stop, "the goal's own statements could not be exported (exit %s): %s" % (rc, text.strip()[-300:])
+        os.unlink(rel(p["challenge_module"]))
+        for k, module, raw in overlay:
+            rc, text, stop = build(module, raw)
+            if stop: return stop
+            if rc != 0: return "statements_do_not_build", said("the %s of the trial %s not build" % (k, "does" if k == "library" else "do"), text), text
+        rc, text, stop = build(p["challenge_module"], p["challenge_text"].encode("utf-8"))
         if stop: return stop
-        if rc != 0: return "statements_do_not_build", said("the %s of the trial %s not build" % (k, "does" if k == "library" else "do"), text), text
-    rc, text, stop = build(p["challenge_module"], p["challenge_text"].encode("utf-8"))
-    if stop: return stop
-    if rc != 0: return "statements_do_not_build", said("the statements of the trial built, and the challenge that names them does not", text), text
-    rc, text, stop = step(export_command(p["challenge_module"], p), stdout_to=exp)
-    if rc != 0 and os.path.exists(exp): os.unlink(exp)
-    if stop: return stop
-    if rc != 0: return "challenge_altered", "the trial's challenge built, and its theorem could not be exported", text
-    return None
+        if rc != 0: return "statements_do_not_build", said("the statements of the trial built, and the challenge that names them does not", text), text
+        rc, text, stop = step(export_command(p["challenge_module"], p, own), stdout_to=over)
+        if stop: return stop
+        if rc != 0: return "challenge_altered", "the trial's challenge built, and the goal's own statements could not be exported from it", text
+        if sha_file(alone) != sha_file(over): return "challenge_altered", "in the trial's challenge the goal's own statements, exported with all they reach, are not what they are in the goal alone", ""
+        rc, text, stop = step(export_command(p["challenge_module"], p), stdout_to=exp)
+        if (rc != 0 or stop) and os.path.exists(exp): os.unlink(exp)
+        if stop: return stop
+        if rc != 0: return "challenge_altered", "the trial's challenge built, and its theorem could not be exported", text
+        return None
+    finally:
+        for f in (alone, over):
+            if os.path.exists(f): os.unlink(f)
 
 
 def altered(path, p):

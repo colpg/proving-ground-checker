@@ -67,14 +67,18 @@ copy of the goal, and each then makes the trial's challenge, in the same way:
 1. The library and the statements go through the form screen.
 2. The cut's challenge is built without its new children, from the goal's manifests alone. That
    is the control. Nothing of the proposal is in the goal yet, so if it fails the failure is the
-   goal's, and a fault.
+   goal's, and a fault. The goal's own statements in the cut, the parent's and those of the
+   children that are problems of the goal, are exported from it with all they reach.
 3. The library, if there is one, is written as `Cuts/<id>/Library.lean` and the statements as
    `Cuts/<id>/Statements.lean`, beside where the implication goes, and each is built. So the
    statements import `Cuts.<id>.Library` if they use the library. No statement can rest on a
    challenge or on an answer: the goal holds none, and a text that imports one does not build.
-4. The challenge is built over them and exported. It is the cut's challenge, it also imports
+4. The challenge is built over them. It is the cut's challenge, it also imports
    `Cuts.<id>.Statements`, and the hypothesis for a new child is the name `new_children` gives:
    `theorem ProvingGround.Cuts.<id> (h1 : S1) ... (hn : Sn) : P := sorry`.
+5. The goal's own statements are exported again, from the challenge, and the two exports must be
+   the same bytes: in the trial's challenge those statements must be what they are in the goal
+   alone. If they are not, that is `challenge_altered`. Then the challenge is exported.
 
 For a trial the `challenge` job is therefore given the bundle as well as the goal, and builds the
 library and the statements in the sandbox. It takes nothing from the implication. The `answer` job
@@ -187,7 +191,7 @@ Reasons for a rejection:
 | `resource_limit` | It used more memory, more processes, more disk or a larger export than a check allows | either |
 | `runs_code` | The file would run code while it builds. For the library and the statements of a trial also: it holds a command that defines notation | The form screen, in `answer` |
 | `statements_do_not_build` | In a trial: the library or the statements do not build, or the challenge does not build over them | `answer` |
-| `challenge_altered` | In a trial: the theorem does not have exactly the expected type in the challenge's export, or the challenge built and its theorem could not be exported | `verdict`, and `answer` for the challenge it made itself |
+| `challenge_altered` | In a trial: the theorem does not have exactly the expected type in the challenge's export, the goal's own statements are not exported from the challenge as they are from the goal alone, or the challenge built and could not be exported | `verdict` for the type, and `answer` for the challenge it made itself |
 | `too_large`, `not_utf8`, `hidden_characters` | The form screen refused the file | `answer` |
 
 A reason from the `answer` job comes from a machine that ran the answer. It is believed because

@@ -243,28 +243,43 @@ said(judge.altered(other(lambda x: x.declare(TH, x.arrows(HYPS, "True"))), p).en
 T = judge.read_bundle(bundle())[0]
 
 
-def steps(fail=(), stop=(), texts=T, plan_=p, screen_code=True, held=()):
+def steps(fail=(), stop=(), texts=T, plan_=p, screen_code=True, held=(), own=("the goal's own\n", "the goal's own\n")):
     """trial_challenge on a fresh goal. `fail` and `stop` name the steps that exit with 1, or that meet a limit of the
-    caller's. Returns (what it returned or the word `raised`, the steps in order, what was in the goal at each)."""
-    g = fresh([(d + "/x.lean", "") for d in held]); seen = []; exp = os.path.join(g, "challenge.ndjson")
+    caller's, and `own` is what the two exports of the goal's own statements hold. Returns (what it returned or the
+    word `raised`, the steps in order, what was in the goal at each and the command, where the challenge's export goes)."""
+    g = fresh([(d + "/x.lean", "") for d in held]); seen = []; exp = os.path.join(g, "out", "challenge.ndjson"); os.makedirs(os.path.dirname(exp))
     def step(cmd, stdout_to=None):
-        name = "export" if "leanexport" in cmd else cmd[-1]; k = "%s#%d" % (name, sum(1 for s, _ in seen if s == name) + 1)
+        # An export that does not name the trial's theorem is one of the goal's own statements.
+        name = ("export" if TH in cmd else "export:own") if "leanexport" in cmd else cmd[-1]; k = "%s#%d" % (name, sum(1 for s, _, _ in seen if s == name) + 1)
         here = {rel: open(os.path.join(g, rel), "rb").read() for rel in ("Problems/cut_t.lean", "Cuts/t/Library.lean", "Cuts/t/Statements.lean", "Cuts/t.lean") if os.path.exists(os.path.join(g, rel))}
-        seen.append((name, here))
-        if stdout_to: open(stdout_to, "w").write("an export\n")
+        seen.append((name, here, cmd))
+        if stdout_to: open(stdout_to, "w").write(own[int(k[-1]) - 1] if name == "export:own" else "an export\n")
         return (1 if k in fail or name in fail else 0), "error: %s does not build" % name, ("STOPPED", k) if k in stop or name in stop else None
     try: got = judge.trial_challenge(g, plan_, texts, exp, step, screen_code)
     except AssertionError as e: got = "raised: %s" % e
-    return got, [s for s, _ in seen], seen, exp
+    return got, [s for s, _, _ in seen], seen, exp
 
 
 got, order, seen, exp = steps()
-said(got is None and order == ["Problems.cut_t", "Cuts.t.Library", "Cuts.t.Statements", "Problems.cut_t", "export"], "steps: the control, the library, the statements, the challenge, the export, in that order", " ".join(order))
-said(seen[0][1] == {"Problems/cut_t.lean": p["control_text"].encode()}, "steps: the control is built with nothing of the proposal in the goal")
-said(seen[1][1] == {"Cuts/t/Library.lean": LIB.encode()} and seen[2][1] == {"Cuts/t/Library.lean": LIB.encode(), "Cuts/t/Statements.lean": STM.encode()}, "steps: the library and the statements are written byte for byte, as Cuts/<id>/Library.lean and Cuts/<id>/Statements.lean",
+ORDER = ["Problems.cut_t", "export:own", "Cuts.t.Library", "Cuts.t.Statements", "Problems.cut_t", "export:own", "export"]
+said(got is None and order == ORDER, "steps: the control, the goal's own statements exported, the library, the statements, the challenge, those statements again, the export", " ".join(order))
+said(seen[0][1] == seen[1][1] == {"Problems/cut_t.lean": p["control_text"].encode()}, "steps: the control is built, and the goal's own statements exported, with nothing of the proposal in the goal")
+said(seen[2][1] == {"Cuts/t/Library.lean": LIB.encode()} and seen[3][1] == {"Cuts/t/Library.lean": LIB.encode(), "Cuts/t/Statements.lean": STM.encode()}, "steps: the library and the statements are written byte for byte, as Cuts/<id>/Library.lean and Cuts/<id>/Statements.lean",
      "and no challenge is in the goal while they build")
-said(seen[3][1].get("Problems/cut_t.lean") == p["challenge_text"].encode() and all("Cuts/t.lean" not in here for _, here in seen), "steps: the challenge is built over them, and the implication is never in the goal")
-said(steps(texts=dict(T, library=None))[1] == ["Problems.cut_t", "Cuts.t.Statements", "Problems.cut_t", "export"], "steps: with no library, none is written or built")
+said(seen[4][1].get("Problems/cut_t.lean") == p["challenge_text"].encode() and all("Cuts/t.lean" not in here for _, here, _ in seen), "steps: the challenge is built over them, and the implication is never in the goal")
+roots = lambda cmd: [x for x in cmd[cmd.index("--") + 1:] if x in HYPS + [CONCL, TH]]
+said(roots(seen[1][2]) == roots(seen[5][2]) == ["G.a.Statement", "G.b.Statement"] and seen[1][2] == seen[5][2] and roots(seen[6][2]) == [TH], "steps: the goal's own statements are the parent's and those of the children that are problems of the goal",
+     "and both exports of them are one command")
+said(roots(steps(plan_=alone)[2][1][2]) == ["G.a.Statement"], "steps:   which is the parent's alone when every child is new")
+said(os.listdir(os.path.dirname(exp)) == ["challenge.ndjson"], "steps: of the three exports only the challenge's is left", str(os.listdir(os.path.dirname(exp))))
+said(steps(texts=dict(T, library=None))[1] == [x for x in ORDER if x != "Cuts.t.Library"], "steps: with no library, none is written or built")
+got, order, _, exp = steps(own=("the goal's own\n", "something else\n"))
+said(isinstance(got, tuple) and got[0] == "challenge_altered" and order == ORDER[:-1] and os.listdir(os.path.dirname(exp)) == [], "steps: the goal's own statements exported otherwise from the challenge is challenge_altered, and no challenge is exported",
+     got[1][:60] if isinstance(got, tuple) else str(got)[:60])
+got, order, _, exp = steps(fail={"export:own#2"})
+said(isinstance(got, tuple) and got[0] == "challenge_altered" and order == ORDER[:-1] and os.listdir(os.path.dirname(exp)) == [], "steps: and so is a challenge from which they cannot be exported", got[1][:60] if isinstance(got, tuple) else str(got)[:60])
+got, order, _, exp = steps(fail={"export:own#1"})
+said(isinstance(got, str) and got.startswith("raised") and order == ORDER[:2] and os.listdir(os.path.dirname(exp)) == [], "steps: if they cannot be exported from the control, that is the goal's doing, and raises", str(got)[:60])
 for label, kw, want in [("a library that does not build", dict(fail={"Cuts.t.Library"}), "statements_do_not_build"), ("statements that do not build", dict(fail={"Cuts.t.Statements"}), "statements_do_not_build"),
                         ("a challenge that does not build over them", dict(fail={"Problems.cut_t#2"}), "statements_do_not_build"), ("a challenge whose theorem cannot be exported", dict(fail={"export"}), "challenge_altered")]:
     got, order, _, exp = steps(**kw)
@@ -273,11 +288,12 @@ said(steps(fail={"Cuts.t.Library"})[0][1].startswith("the library of the trial d
      and steps(fail={"Problems.cut_t#2"})[0][1].startswith("the statements of the trial built, and the challenge that names them does not\nerror:"), "steps: the message says which of the three did not build, and then what Lean said")
 got, order, _, _ = steps(fail={"Problems.cut_t#1"})
 said(isinstance(got, str) and got.startswith("raised") and order == ["Problems.cut_t"], "steps: a control that does not build is the goal's doing: it raises, and nothing of the proposal is built", str(got)[:60])
-for name in ("Cuts.t.Library", "Cuts.t.Statements", "Problems.cut_t#2", "export"):
+for name in ("Cuts.t.Library", "Cuts.t.Statements", "Problems.cut_t#2", "export:own#2", "export"):
     got, order, _, exp = steps(stop={name})
-    said(got == ("STOPPED", name if "#" in name else name + "#1"), "steps: a limit of the caller's met at %s is handed back as the caller gave it" % name.split("#")[0], "after %d steps" % len(order))
-got, order, _, _ = steps(stop={"Problems.cut_t#1"})
-said(isinstance(got, str) and got.startswith("raised"), "steps: a limit met at the control raises too")
+    said(got == ("STOPPED", name if "#" in name else name + "#1") and os.listdir(os.path.dirname(exp)) == [], "steps: a limit of the caller's met at %s is handed back as the caller gave it" % name, "after %d steps" % len(order))
+for name in ("Problems.cut_t#1", "export:own#1"):
+    got, order, _, _ = steps(stop={name})
+    said(isinstance(got, str) and got.startswith("raised"), "steps: a limit met at %s, before anything of the proposal is built, raises too" % name)
 for d in judge.TAKEN_OUT:
     got, order, _, _ = steps(held=[d])
     said(isinstance(got, str) and got.startswith("raised") and d + "/" in got and order == [], "steps: a goal that still holds %s/ is not touched" % d, str(got)[8:70])
@@ -290,15 +306,17 @@ for label, change, word in [("a library with a notation", dict(library=b'notatio
     if got[0] == "runs_code": said(steps(texts=dict(T, **change), screen_code=False)[0] is None, "steps:   and with the screen off it is built")
 
 # ---- the answer step of a trial, with stand-ins for the build, the export and the control group ----
-def answer(raw=None, fail=(), late=(), export_of=None, cut=TRIAL, budget=60):
-    """build_answer for a trial. `fail` and `late` name the steps that exit with 1 or run out of time, and `export_of`
-    makes the export the challenge's stand-in writes. Returns (the report, the steps, whether the implication was in
-    the goal at each, what is left in the output directory)."""
+def answer(raw=None, fail=(), late=(), export_of=None, cut=TRIAL, budget=60, own_differs=False):
+    """build_answer for a trial. `fail` and `late` name the steps that exit with 1 or run out of time, `export_of`
+    makes the export the challenge's stand-in writes, and with `own_differs` the goal's own statements are exported
+    otherwise the second time. Returns (the report, the steps, whether the implication was in the goal at each, what
+    is left in the output directory)."""
     global n
     n += 1; g = fresh(); out = os.path.join(tmp, "o%d" % n); seen = []
     def stand_in(cmd, goal_, timeout, stdout_to=None, watch=None):
-        name = ("export:" + cmd[3]) if "leanexport" in cmd else cmd[-1]; k = "%s#%d" % (name, sum(1 for s, _ in seen if s == name) + 1); seen.append((name, os.path.exists(os.path.join(g, "Cuts/t.lean"))))
+        name = (("export:" if TH in cmd else "export-own:") + cmd[3]) if "leanexport" in cmd else cmd[-1]; k = "%s#%d" % (name, sum(1 for s, _ in seen if s == name) + 1); seen.append((name, os.path.exists(os.path.join(g, "Cuts/t.lean"))))
         if stdout_to: shutil.copy((export_of or exact)().write(), stdout_to)
+        if stdout_to and own_differs and k == "export-own:Problems.cut_t#2": open(stdout_to, "a").write("{}\n")
         rc = None if name in late or k in late else 1 if name in fail or k in fail else 0
         return rc, "", "" if rc == 0 else "error: stand-in", 0.0
     keep = (judge.in_sandbox, judge.CGROUP); judge.in_sandbox, judge.CGROUP = stand_in, ""
@@ -309,13 +327,16 @@ def answer(raw=None, fail=(), late=(), export_of=None, cut=TRIAL, budget=60):
 
 
 rep, order, with_it, left = answer()
-said(rep["state"] == "exported" and order == ["Problems.cut_t", "Cuts.t.Library", "Cuts.t.Statements", "Problems.cut_t", "export:Problems.cut_t", "Cuts.t", "export:Cuts.t"], "answer step: it makes the trial's challenge as the challenge step does, then builds the implication and exports it",
+said(rep["state"] == "exported" and order == ["Problems.cut_t", "export-own:Problems.cut_t", "Cuts.t.Library", "Cuts.t.Statements", "Problems.cut_t", "export-own:Problems.cut_t", "export:Problems.cut_t", "Cuts.t", "export:Cuts.t"], "answer step: it makes the trial's challenge as the challenge step does, then builds the implication and exports it",
      rep["state"])
 said(with_it == ["Cuts.t", "export:Cuts.t"] and left == ["solution.ndjson"], "answer step: the implication is in the goal only once the challenge is made, and the challenge's export is not handed on", str(left))
 said(rep["answer_sha256"] == judge.sha(bundle()) and rep["answer_kind"] == "cut_trial" and rep["theorem"] == TH, "answer step: its report names the bundle by its hash")
 CASES = [("a library that does not build", dict(fail={"Cuts.t.Library"}), "statements_do_not_build", "Cuts.t.Library"), ("statements that do not build", dict(fail={"Cuts.t.Statements"}), "statements_do_not_build", "Cuts.t.Statements"),
          ("a challenge that does not build over them", dict(fail={"Problems.cut_t#2"}), "statements_do_not_build", "Problems.cut_t"), ("a challenge whose theorem cannot be exported", dict(fail={"export:Problems.cut_t"}), "challenge_altered", "export:Problems.cut_t"),
          ("a challenge whose theorem has another type in its export", dict(export_of=lambda: exact(concl="True")), "challenge_altered", "export:Problems.cut_t"),
+         ("a challenge in which the goal's own statements are exported otherwise", dict(own_differs=True), "challenge_altered", "export-own:Problems.cut_t"),
+         ("a challenge from which the goal's own statements cannot be exported", dict(fail={"export-own:Problems.cut_t#2"}), "challenge_altered", "export-own:Problems.cut_t"),
+         ("a challenge from which they are not exported in time", dict(late={"export-own:Problems.cut_t#2"}), "timeout", "export-own:Problems.cut_t"),
          ("statements that are not built in time", dict(late={"Cuts.t.Statements"}), "timeout", "Cuts.t.Statements"), ("a challenge that is not exported in time", dict(late={"export:Problems.cut_t"}), "timeout", "export:Problems.cut_t"),
          ("an implication that does not build", dict(fail={"Cuts.t"}), "build_failed", "Cuts.t"), ("an implication that cannot be exported", dict(fail={"export:Cuts.t"}), "export_failed", "export:Cuts.t"),
          ("a library with a notation", dict(raw=bundle(library='notation "x" => 1\n')), "runs_code", None), ("statements with a notation", dict(raw=bundle(statements='postfix:max "!" => f\n')), "runs_code", None),
@@ -331,6 +352,8 @@ rep, order, with_it, left = answer(raw=bundle(implication=IMP + 'local notation 
 said(rep["state"] == "exported", "answer step: an implication may hold a notation", rep.get("message", "")[:50])
 rep, order, _, _ = answer(fail={"Problems.cut_t#1"})
 said(rep["state"] == "raised" and order == ["Problems.cut_t"], "answer step: a control that does not build is not the proposal's doing, and raises", rep["message"][:60])
+rep, order, _, left = answer(fail={"export-own:Problems.cut_t#1"})
+said(rep["state"] == "raised" and order == ["Problems.cut_t", "export-own:Problems.cut_t"] and left == [], "answer step: nor are the goal's own statements that cannot be exported from the control", rep["message"][:60])
 said(answer(raw=b"{")[0]["message"].startswith("NotABundle") and answer(raw=b"{")[1] == [], "answer step: what is no bundle is no rejection, and raises before anything is built")
 said(answer(raw=b" " * (judge.MAX_ANSWER + 1))[1] == [] and answer(raw=bundle(library='notation "x" => 1\n'))[1] == [], "answer step: what the screen refuses is refused before anything is built")
 
