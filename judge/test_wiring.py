@@ -57,6 +57,22 @@ taken = lambda job: {k: (job.get("env") or {}).get(k) for k in FROM_OUTPUTS}
 same("where the verdict job takes the fingerprint, the plan and the toolchain from", taken(cv), taken(lv))
 same("  and that is the challenge job's outputs", taken(cv), FROM_OUTPUTS)
 same("the outputs the challenge job gives", check["jobs"]["challenge"].get("outputs"), lie["jobs"]["challenge"].get("outputs"))
+# The Lean release leaves the challenge job in a step of its own, which runs before any text of a trial is fetched
+# or built: so the verdict job can install Lean, and run its controls, for a trial whose challenge could not be made.
+LEAN = "Say which Lean release the goal names, before anything is built"
+for label, w in (("check", check), ("lie-run", lie)):
+    j = w["jobs"]["challenge"]; order = [s.get("name") for s in j["steps"]]
+    same("%s: the challenge job gives the Lean release from that step" % label, (j["outputs"].get("toolchain"), step(j, LEAN).get("id")), ("${{ steps.lean.outputs.toolchain }}", "lean"))
+    same("  which only reads the goal's file", step(j, LEAN).get("run"), "echo \"toolchain=$(tr -d '[:space:]' < goal/lean-toolchain)\" >> \"$GITHUB_OUTPUT\"")
+    same("  after the release was checked against the allow-list and installed, and before the challenge is built",
+         (LEAN in order and order.index(next(n for n in order if str(n).startswith("Install the goal's Lean release"))) < order.index(LEAN) < order.index("Build the challenge and export it")), True)
+same("check: and before the bundle of a trial is fetched", [s.get("name") for s in check["jobs"]["challenge"]["steps"]].index(LEAN) < [s.get("name") for s in check["jobs"]["challenge"]["steps"]].index("Fetch the bundle of a trial"), True)
+# The verdict job installs Lean when the challenge job finished, and for a trial whose challenge job did not finish
+# while its answer job did: there the judge may write the answer job's rejection, and runs its controls first.
+same("check: the verdict job installs Lean for a finished challenge, and for a trial whose answer job finished",
+     step(cv, "Install the Lean release the challenge job used").get("if"),
+     "${{ needs.challenge.result == 'success' || (inputs.answer_kind == 'cut_trial' && needs.answer.result == 'success' && needs.challenge.outputs.toolchain != '') }}")
+same("  and it fetches the challenge's export only when there is one", step(cv, "Fetch the challenge's export").get("if"), "${{ needs.challenge.result == 'success' }}")
 same("the step that judges the two exports", step(cv, "Run the controls, judge").get("run"), step(lv, "Run the controls, judge").get("run"))
 same("the step that asks for the token", step(cv, "Ask GitHub for a token").get("run"), step(lv, "Ask GitHub for a token").get("run"))
 up = lambda job, name: {k: v for k, v in step(job, uses="actions/upload-artifact@", name=name).get("with", {}).items() if k in ("path", "overwrite", "if-no-files-found")}

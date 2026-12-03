@@ -41,7 +41,7 @@ jobs:
     outputs:
       fingerprint: ${{ steps.make.outputs.fingerprint }}
       plan: ${{ steps.make.outputs.plan }}
-      toolchain: ${{ steps.make.outputs.toolchain }}
+      toolchain: ${{ steps.lean.outputs.toolchain }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -52,6 +52,9 @@ jobs:
         run: bash judge/setup.sh goal
       - name: Check the goal's dependencies against the allow-list, then bring them in with their build cache
         run: bash judge/deps.sh goal
+      - name: Say which Lean release the goal names, before anything is built
+        id: lean
+        run: echo "toolchain=$(tr -d '[:space:]' < goal/lean-toolchain)" >> "$GITHUB_OUTPUT"
       - name: Build the challenge and export it
         id: make
         run: python3 judge/judge.py challenge --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" --bundle "$RUNNER_TEMP/bundle.json" --answer-sha256 "$ANSWER_SHA256" --out "$RUNNER_TEMP/challenge"

@@ -59,6 +59,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # This machine has no Lean yet. A verdict job can be in that place: when the challenge job stopped before it
+      # could say which release to install. The controls must then read as a fault that names what is missing,
+      # so that the run still ends with a verdict.
+      - name: A machine with no Lean on it must read as a fault, and say what is missing
+        run: |
+          set -euo pipefail
+          if command -v lake > /dev/null; then echo "this machine has Lean already: nothing to test here"; exit 0; fi
+          python3 judge/judge.py controls --expect-fault > no-lean.json
+          cat no-lean.json
+          grep -q "a program the judge runs is not on this machine: lake" no-lean.json
       - name: Install Lean and the sandbox tool, and fix nothing
         env:
           PG_SKIP_SANDBOX_FIX: "1"

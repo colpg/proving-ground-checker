@@ -101,6 +101,13 @@ it builds the implication, and names the reason: `statements_do_not_build`, or w
 found. Its rejection is believed, as any rejection of its is. A `challenge` job that failed
 beside an `answer` job that rejected nothing is the fault `challenge_job`, as for any check.
 
+The `verdict` job runs its controls before it writes that rejection, as before any rejection, and
+the controls need Lean. So the `challenge` job says which Lean release the goal names in a step of
+its own, before it fetches or builds any text of a trial, and the `verdict` job installs that
+release for a finished challenge and for a trial whose `answer` job finished. On a machine with no
+Lean at all the controls read as a fault that names what is missing, so a run ends with a verdict
+there too.
+
 The verdict has `answer_kind: cut_trial`, the field `cut` with the parent, the children, the
 theorem and `new_children`, and the challenge's fingerprint when a challenge was made.
 
