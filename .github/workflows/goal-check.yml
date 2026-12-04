@@ -1,4 +1,4 @@
-# Checks ONE goal at one commit, in three jobs on three machines that are thrown away afterwards.
+# Checks ONE goal at one commit on disposable machines. A filename-only inventory parcels out the plain build.
 # It judges nothing: every judgement of an answer is a run of the check workflow.
 #
 #   fingerprints  is given the goal with every answer taken out. It makes the challenge of each
@@ -134,9 +134,37 @@ jobs:
         timeout-minutes: 105
         run: python3 judge/goal_check.py fingerprints --goal goal --total-seconds 5400
 
+  inventory:
+    if: ${{ inputs.build != 'skip' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Match every input against its pattern
+        run: bash judge/goal_inputs.sh
+      - name: Fetch the goal at its commit
+        run: bash judge/fetch_goal.sh
+      - name: Count and partition filenames without running the goal
+        id: plan
+        run: |
+          set -euo pipefail
+          parts="$(python3 judge/build_shards.py plan goal)"
+          printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
+
   build:
     # Left out when the caller asked for that. The report job reads the same input, and not this job's word, to say so.
     if: ${{ inputs.build != 'skip' }}
+    needs: inventory
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.inventory.outputs.parts || '[{"index":0}]') }}
+    env:
+      SHARD: ${{ matrix.part.index }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -161,17 +189,17 @@ jobs:
       - name: Run the controls, build every answer in the sandbox, run a control again
         if: ${{ steps.pre.outputs.state == 'ok' }}
         timeout-minutes: 115
-        run: python3 judge/goal_check.py build --goal goal --budget "$BUDGET" --total-seconds 6000 --out "$RUNNER_TEMP/build"
+        run: python3 judge/goal_check.py build --goal goal --budget "$BUDGET" --total-seconds 6000 --shard "$SHARD" --out "$RUNNER_TEMP/build"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ steps.pre.outputs.state == 'ok' }}
         with:
-          name: build
+          name: plain-build-${{ matrix.part.index }}
           path: ${{ runner.temp }}/build/build.json
           if-no-files-found: error
           retention-days: 1
 
   report:
-    needs: [fingerprints, build]
+    needs: [fingerprints, inventory, build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -193,6 +221,7 @@ jobs:
       EXTRA: ${{ needs.fingerprints.outputs.extra_cut_fingerprints }}
       EXTRA_REFUSED: ${{ needs.fingerprints.outputs.extra_cuts_refused }}
       JOBS: fingerprints=${{ needs.fingerprints.result }},build=${{ needs.build.result }}
+      BUILD_PLAN: ${{ needs.inventory.outputs.parts }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -204,7 +233,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: build
+          pattern: plain-build-*
           path: ${{ runner.temp }}/build
       - name: Write the report
         run: |

@@ -359,6 +359,15 @@ In every run that must pass, no fingerprint in the report may be one the dishone
 
 ## A goal check
 
+The plain rebuild reads its inventory at the exact goal commit. It uses one runner for up to 48
+answer files and up to four for large goals. Files in the ordinary serial inventory are dealt
+round-robin; each worker has its own sandbox, limits and controls. All expected receipts must
+arrive and match their planned file counts and digests. No signed judgement, cached proof or
+fingerprint comes from these workers. An absent worker is an infrastructure fault; a file not
+reached in time is named for rechecking, not reported as having built. `plain_build.coverage`
+describes how much was attempted, independently of the mathematical verdict. A requested skip
+remains explicit. A new checker pin is required before this affects hosted runs.
+
 The `goal-check` workflow is given a goal and a commit. It judges nothing. It says what every
 problem's fingerprint is at that commit, and which of the answers already in the goal no longer
 build. Every judgement of an answer, a first one or a second, is a run of `check`.

@@ -53,6 +53,7 @@ import argparse, json, os, re, shutil, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deps_check, judge  # noqa: E402
+import build_shards  # noqa: E402
 
 ROOT = os.path.dirname(judge.HERE)
 KIND = "proving-ground.goal-check.v1"
@@ -196,7 +197,7 @@ def fingerprints(goal, total, extra=()):
     return end("passed", "passed", "%d challenges built and exported in %.0f seconds%s" % (len(todo), spent, given))
 
 
-def plain_build(goal, budget, total):
+def plain_build(goal, budget, total, shard=None):
     """The build step. Returns its report. Its state is `done` when every answer file was either
     built or listed; anything else means the report says nothing."""
     B = {"kind": BUILD_KIND, "state": "fault", "sandbox_route": os.environ.get("PG_SANDBOX_ROUTE"), "files": 0, "not_building": [], "not_reached": []}
@@ -204,7 +205,14 @@ def plain_build(goal, budget, total):
     if refused: return dict(B, state="refused", reason_code=refused[0], message=refused[1])
     ok, before = judge.controls(); B["controls"] = before
     if not ok: return dict(B, reason_code="controls", message="the judge is not working on this machine")
-    files = answers_in(goal); B["files"] = len(files); t0 = time.time(); killed = judge.oom_kills()
+    files = answers_in(goal)
+    if shard is not None:
+        planned = build_shards.plan(files)
+        if not 0 <= shard < len(planned):
+            return dict(B, reason_code="build_inventory", message="worker is outside this commit's inventory")
+        B["shard"] = planned[shard]
+        files = files[shard::len(planned)]
+    B["files"] = len(files); t0 = time.time(); killed = judge.oom_kills()
     disk = lambda: "the disk" if shutil.disk_usage(goal).free < judge.DISK_MARGIN else None
     for rel in files:
         left = total - (time.time() - t0)
@@ -295,6 +303,11 @@ def report(env, jobs, build):
     broken, late = pick(lists[0]), pick(lists[1])
     R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused}, not_building=sorted(set(broken + late))[:MAX_LISTED],
              plain_build={"did_not_build": len(broken), "not_reached": len(late)})
+    # Reaching every file is different from every file building, and from judging a theorem.
+    if type(build.get("workers")) is int and 1 <= build["workers"] <= 4 and type(build.get("files")) is int:
+        R["plain_build"].update(workers=build["workers"], files=build["files"],
+                                coverage="incomplete" if build["not_reached"] else "complete",
+                                unreached_files=late[:MAX_LISTED])
     return end("passed", "passed", said)
 
 
@@ -306,6 +319,7 @@ def main():
     b = sub.add_parser("build", allow_abbrev=False)
     for n in ("--goal", "--out"): b.add_argument(n, required=True)
     b.add_argument("--budget", type=int, default=1500); b.add_argument("--total-seconds", type=int, default=6000)
+    b.add_argument("--shard", type=int, choices=range(4))
     r = sub.add_parser("report", allow_abbrev=False); r.add_argument("--build", default=""); r.add_argument("--jobs", default="")
     A = ap.parse_args()
 
@@ -332,14 +346,21 @@ def main():
 
     if A.cmd == "build":
         # Not trusted: it builds agents' answers.
-        B = plain_build(os.path.abspath(A.goal), A.budget, A.total_seconds); os.makedirs(A.out, exist_ok=True)
+        B = plain_build(os.path.abspath(A.goal), A.budget, A.total_seconds, A.shard); os.makedirs(A.out, exist_ok=True)
         json.dump(B, open(os.path.join(A.out, "build.json"), "w", encoding="utf-8"), indent=1)
         print(B["state"], B.get("reason_code", ""), "|", "%d files, %d did not build, %d not reached" % (B["files"], len(B["not_building"]), len(B["not_reached"]))); return
 
     # report: trusted with the finding. It runs nothing of the goal's.
     build = None
-    try: build = json.load(open(A.build, encoding="utf-8")) if A.build else None
-    except (OSError, ValueError): pass
+    try:
+        if "BUILD_PLAN" in os.environ:
+            # An empty plan in a partitioned workflow must never fall back to a single artifact.
+            from pathlib import Path
+            build = build_shards.collect(Path(A.build).parent, json.loads(os.environ["BUILD_PLAN"]), BUILD_KIND)
+        elif A.build:
+            with open(A.build, encoding="utf-8") as src:
+                build = json.load(src)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError): pass
     jobs = dict(x.split("=", 1) for x in A.jobs.split(",") if "=" in x)
     print(json.dumps(report(os.environ, jobs, build), indent=1))
 
