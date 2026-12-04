@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """goal_check.py precheck --goal DIR
-goal_check.py fingerprints --goal DIR [--total-seconds N]      (reads EXTRA_CUTS from the environment)
+goal_check.py fingerprints --goal DIR [--total-seconds N]      (reads EXTRA_CUTS and ONLY from the environment)
 goal_check.py build --goal DIR --out DIR [--budget SECONDS] [--total-seconds N]
 goal_check.py report [--build FILE] [--jobs fingerprints=RESULT,build=RESULT]
 
@@ -43,6 +43,16 @@ not build, or that was not reached inside the time, is named in the report with 
 the others get their fingerprints. A given cut whose fingerprint has changed has gone stale as a
 cut of the goal's own does, when a statement under it changes.
 
+A goal check can be asked to keep to some of the goal's problems: the input `only`, a JSON list of
+problem identifiers. The goal is still read whole, and a manifest that cannot be read fails it as
+before. But the fingerprints step then makes only the challenges of the problems that were named,
+of the negations of those among them that are to settle, and of the goal's cuts that name one of
+them as parent or as child. The report says `only`, with the list as it was given, and holds the
+fingerprints of those challenges and of no other: so a report of part of a goal cannot be read as
+a report of the whole. A name that is no problem of the goal at this commit fails the check, and
+no fingerprint is given. `only` goes only with a plain build that is left out, since the plain
+build is of the whole goal; a nightly check always builds, so it can keep to no problems.
+
 The build step's word is believed for nothing but this: a file it names, if it is an answer file
 of this goal, is listed as not building. A file it did not reach inside its time is listed too,
 since nothing showed that it builds. All a lie there can cause is that answers are judged again.
@@ -70,6 +80,8 @@ MAX_EXTRA = 200             # cuts one goal check may be given beside the goal's
 MAX_EXTRA_TEXT = 60_000     # characters of the input that gives them: GitHub allows a run's inputs 65,535 in all
 EXTRA_REASONS = ("unreadable", "challenge_does_not_build", "not_reached")   # why a given cut has no fingerprint
 NO_EXTRA = {"extra_cut_fingerprints": {}, "extra_cuts_refused": []}
+MAX_ONLY = 500              # problems one goal check may be asked to keep to
+MAX_ONLY_TEXT = 20_000      # characters of the input that names them
 compact = lambda x: json.dumps(x, separators=(",", ":"), sort_keys=True)
 
 
@@ -97,6 +109,20 @@ def read_extra_cuts(text):
         out.append(dict(given, id=c["id"]))
     assert len({c["id"] for c in out}) == len(out), "an id is given twice in extra_cuts"
     return out
+
+
+def read_only(text):
+    """The problems a goal check was asked to keep to, from the text of the input `only`. Returns the list of
+    identifiers in the order given, or None for an empty text: then the check is of the whole goal. Raises
+    AssertionError for a text that is not such a list; a list that names nothing is not one. It reads no goal."""
+    if not text: return None
+    assert len(text) <= MAX_ONLY_TEXT, "only is longer than %d characters" % MAX_ONLY_TEXT
+    try: ids = json.loads(text)
+    except (ValueError, RecursionError): raise AssertionError("only is not JSON") from None
+    assert isinstance(ids, list) and 1 <= len(ids) <= MAX_ONLY, "only is not a list of 1 to %d problems" % MAX_ONLY
+    assert all(isinstance(i, str) and judge.ID.fullmatch(i) for i in ids), "a name in only is not an identifier"
+    assert len(set(ids)) == len(ids), "a problem is named twice in only"
+    return ids
 
 
 def precheck(goal):
@@ -142,11 +168,14 @@ def answers_in(goal):
     return files
 
 
-def fingerprints(goal, total, extra=()):
+def fingerprints(goal, total, extra=(), only=None):
     """The fingerprints step. Returns its findings: a state (passed, failed or fault) with a reason,
     and the fingerprints of the problems, of the settle problems' negations and of the cuts. `extra`
     is the cuts that were given beside the goal's own, as read_extra_cuts() returns them: each gets a
-    fingerprint or a reason why it has none, and none of them changes the state."""
+    fingerprint or a reason why it has none, and none of them changes the state. `only` is the
+    problems the check was asked to keep to, as read_only() returns them, or None for the whole
+    goal: with it, only the challenges of those problems, of their negations and of the goal's cuts
+    that name one of them are made."""
     F = dict({m: {} for m in MAPS}, state="fault", reason_code="", message="", failed_challenges=[], lean=judge.lean_version(), extra_cut_fingerprints={}, extra_cuts_refused=[])
     # Fingerprints leave this step only with `passed`: never some of a goal's, and never beside a fault.
     end = lambda state, code, message: dict(F, state=state, reason_code=code, message=str(message)[:300], **({} if state == "passed" else dict({m: {} for m in MAPS}, **NO_EXTRA)))
@@ -157,6 +186,13 @@ def fingerprints(goal, total, extra=()):
     ok, before = judge.controls(); F["controls"] = before
     if not ok: return end("fault", "controls", "the judge is not working on this machine")
     todo = [(i, "proof", MAPS[0]) for i in found["problems"]] + [(i, "refutation", MAPS[1]) for i in found["settle"]] + [(c, "cut", MAPS[2]) for c in found["cuts"]]
+    whole = len(todo)
+    if only is not None:
+        # Before anything is built. The precheck has read every manifest, so a cut's can be read again here.
+        unknown = [i for i in only if i not in found["problems"]]
+        if unknown: return end("failed", "only_names_no_problem", "%d of the %d names in only are no problem of the goal at this commit; the first is %s" % (len(unknown), len(only), unknown[0]))
+        named = set(only); names = lambda c: {c["parent"]} | set(c["children"])
+        todo = [t for t in todo if (t[0] in named if t[1] != "cut" else bool(names(judge.manifest(goal, "cuts", t[0])) & named))]
     t0 = time.time(); work = tempfile.mkdtemp(prefix="pg-goal-check-"); late = 0
     for ident, kind, where in todo:
         left = total - (time.time() - t0)
@@ -193,7 +229,8 @@ def fingerprints(goal, total, extra=()):
     # With at most MAX_EXTRA cuts and messages of 200 characters, what is said of the given cuts fits a job output.
     assert all(len(compact(F[m])) <= MAX_OUTPUT for m in NO_EXTRA), "what is said of the given cuts does not fit a job output"
     given = "; of %d cuts that were given, %d have a fingerprint" % (len(extra), len(F["extra_cut_fingerprints"])) if extra else ""
-    return end("passed", "passed", "%d challenges built and exported in %.0f seconds%s" % (len(todo), spent, given))
+    part = "" if only is None else ", of the %d the goal has: those of the problems that were named, %d in number, and of the cuts that name one" % (whole, len(only))
+    return end("passed", "passed", "%d challenges built and exported in %.0f seconds%s%s" % (len(todo), spent, part, given))
 
 
 def plain_build(goal, budget, total):
@@ -252,6 +289,12 @@ def report(env, jobs, build):
          "fingerprints": {}, "negation_fingerprints": {}, "cut_fingerprints": {}, "not_building": [],
          # The cuts that were given beside the goal's own: a fingerprint for each, or the reason it has none.
          "extra_cuts": {"fingerprints": {}, "refused": []}}
+    # The problems the check was asked to keep to. What was asked is read from the input itself, which every job
+    # matched against its pattern before it went on. A report of part of a goal says so whatever its finding is;
+    # a report of the whole goal has no such field.
+    try: only = read_only(env.get("ONLY") or "")
+    except AssertionError: only = False
+    if only: R["only"] = only
 
     def end(outcome, code, message, fault_kind=None):
         R.update(outcome=outcome, reason_code=code if isinstance(code, str) and REASON.fullmatch(code) else "unreadable", message=str(message or "")[:300])
@@ -270,6 +313,13 @@ def report(env, jobs, build):
         return end("failed", env.get("REASON"), said)
     fp, neg, cuts = (read_map(env.get(n)) for n in ("FINGERPRINTS", "NEGATIONS", "CUTS"))
     if not fp or neg is None or cuts is None: return end("fault", "fingerprints_output", "the fingerprints did not arrive as their job gave them")
+    if only is False: return end("fault", "fingerprints_output", "the input that names the problems to keep to cannot be read")
+    if only:
+        # Exactly the problems that were named have a fingerprint, and no negation of another problem has one.
+        if sorted(fp) != sorted(only) or not set(neg) <= set(only):
+            return end("fault", "fingerprints_output", "the fingerprints that arrived are not those of the problems that were named")
+        # The plain build is of the whole goal. goal_inputs.sh lets `only` through only where it is left out.
+        if env.get("BUILD") != "skip": return end("fault", "fingerprints_output", "problems were named, and the plain build was not left out")
     # The cuts that were given: every one of them, and nothing else, has a fingerprint or a reason. What was
     # given is read from the input itself, which every job matched against its pattern before it went on.
     try: asked = [c["id"] for c in read_extra_cuts(env.get("EXTRA_CUTS") or "")]
@@ -325,7 +375,8 @@ def main():
     if A.cmd == "fingerprints":
         # Trusted with the fingerprints: it is given the goal and no answer.
         # The cuts that were given arrive in the environment, as every input does. goal_inputs.sh has read them once.
-        F = fingerprints(os.path.abspath(A.goal), A.total_seconds, read_extra_cuts(os.environ.get("EXTRA_CUTS", "")))
+        # So do the problems the check was asked to keep to.
+        F = fingerprints(os.path.abspath(A.goal), A.total_seconds, read_extra_cuts(os.environ.get("EXTRA_CUTS", "")), read_only(os.environ.get("ONLY", "")))
         outputs([("state", F["state"]), ("reason_code", F["reason_code"]), ("message", json.dumps(F["message"])), ("lean", json.dumps(F["lean"])),
                  ("failed_challenges", compact(F["failed_challenges"]))] + [(m, compact(F[m])) for m in MAPS + tuple(NO_EXTRA)])
         print(F["state"], F["reason_code"], "|", F["message"]); return

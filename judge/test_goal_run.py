@@ -16,6 +16,11 @@ Runs a goal check's steps for real, on one machine, on copies of a goal whose an
     under another theorem's name it gets a different one; one that names a problem the goal does
     not have, or stands under the id of a cut of the goal's own, is refused by name; and the goal
     passes with the same fingerprints of its own throughout;
+  - a check that is asked to keep to some problems makes the challenges of those problems, of
+    their negations and of the cuts that name one of them, each with the fingerprint it has in a
+    check of the whole goal, and no other: a statement that no longer exists does not fail it
+    unless its problem was named; and a name that is no problem of the goal fails it before
+    anything is built;
   - the report made from each of these says so.
 
 With --in-place it works in the goal directory itself and makes no copy. That is for a goal with
@@ -127,6 +132,41 @@ R4 = G.report(outputs(F4, GIVEN), BOTH, B)
 said(R4["outcome"] == "passed" and R4["extra_cuts"] == {"fingerprints": X4, "refused": F4["extra_cuts_refused"]} and R4["fingerprints"] == F["fingerprints"], "report: passed, with what was found of the cuts that were given", "%d with a fingerprint, %d refused" % (len(X4), len(no4)))
 R4 = G.report(dict(outputs(F4, GIVEN), EXTRA=json.dumps({})), BOTH, B)
 said((R4["outcome"], R4["reason_code"]) == ("fault", "fingerprints_output"), "report: a fault when what was found of a given cut did not arrive", "%s %s" % (R4["outcome"], R4["reason_code"]))
+
+# A check that is asked to keep to some problems. `kid` is the first child of the goal's first cut, and `first`, whose
+# statement was taken away above, is a problem that no cut names beside `kid`.
+kid = T["children"][0]; naming = lambda i: sorted(c for c in found["cuts"] if i in [judge.manifest(SOURCE, "cuts", c)["parent"]] + judge.manifest(SOURCE, "cuts", c)["children"])
+part = lambda F_, ids: (F_["fingerprints"] == {i: F["fingerprints"][i] for i in ids} and F_["negation_fingerprints"] == {i: F["negation_fingerprints"][i] for i in ids if i in found["settle"]}
+                        and F_["cut_fingerprints"] == {c: F["cut_fingerprints"][c] for i in ids for c in naming(i)})
+if first == kid or set(naming(first)) & set(naming(kid)) or not naming(kid): sys.exit("this test needs a first problem that shares no cut with the first child of the first cut")
+F5 = G.fingerprints(copy(bare=True), 3000, (), [kid])
+said(F5["state"] == "passed" and part(F5, [kid]) and len(F5["cut_fingerprints"]) == len(naming(kid)) < len(found["problems"]),
+     "only: one problem named: its challenge and those of the cuts that name it, each with the fingerprint it has in a check of the whole goal", "%s | %s" % (F5["state"], F5["message"]))
+two = [found["settle"][0], kid]
+F6 = G.fingerprints(copy(bare=True), 3000, (), two)
+said(F6["state"] == "passed" and part(F6, two) and sorted(F6["negation_fingerprints"]) == [found["settle"][0]], "only: a problem to settle named beside it: its negation's challenge too", "%s | %s" % (F6["state"], F6["message"]))
+
+
+def without_statement():
+    d = copy(bare=True); path_ = os.path.join(d, "proving-ground", "problems", first + ".toml")
+    open(path_, "w", encoding="utf-8").write(text.replace('"%s"' % name, '"%s.NoSuchStatement"' % name)); return d
+
+
+F7 = G.fingerprints(without_statement(), 3000, (), [kid])
+said(F7["state"] == "passed" and part(F7, [kid]), "only: a statement that no longer exists, of a problem that was not named, is not met: the check passes", "%s %s" % (F7["state"], F7["reason_code"]))
+F8 = G.fingerprints(without_statement(), 3000, (), [kid, first])
+said((F8["state"], F8["reason_code"]) == ("failed", "challenge_does_not_build") and not any(F8[m] for m in G.MAPS), "only:   and named, it fails the check, with no fingerprint", "%s %s" % (F8["state"], F8["reason_code"]))
+d9 = copy(bare=True); F9 = G.fingerprints(d9, 3000, (), [kid, "no_such_problem"])
+said((F9["state"], F9["reason_code"]) == ("failed", "only_names_no_problem") and not any(F9[m] for m in G.MAPS) and not os.path.exists(os.path.join(d9, ".lake")),
+     "only: a name that is no problem of the goal fails the check before anything is built", "%s %s | %s" % (F9["state"], F9["reason_code"], F9["message"][:70]))
+SKIP = dict(BOTH, build="skipped"); asked = lambda F_, ids: dict(outputs(F_), ONLY=json.dumps(ids), BUILD="skip")
+R5 = G.report(asked(F5, [kid]), SKIP, None)
+said(R5["outcome"] == "passed" and R5.get("only") == [kid] and R5["fingerprints"] == F5["fingerprints"] and R5["cut_fingerprints"] == F5["cut_fingerprints"] and R5.get("plain_build") == {"skipped": True},
+     "report: passed, and it says which problems the check kept to", str(R5.get("only")))
+R5 = G.report(asked(F, [kid]), SKIP, None)
+said((R5["outcome"], R5["reason_code"]) == ("fault", "fingerprints_output") and not R5["fingerprints"] and R5.get("only") == [kid], "report: a fault when one problem was named and the fingerprints of the whole goal arrived", "%s %s" % (R5["outcome"], R5["reason_code"]))
+R5 = G.report(asked(F9, [kid, "no_such_problem"]), SKIP, None)
+said((R5["outcome"], R5["reason_code"]) == ("failed", "only_names_no_problem") and not R5["fingerprints"], "report: failed, with no fingerprint, when a name is no problem of the goal", R5["message"][:70])
 
 F3 = G.fingerprints(copy(), 3000)
 said((F3["state"], F3["reason_code"]) == ("fault", "answers_present"), "fingerprints: a goal that still holds its answers is not touched", "%s %s" % (F3["state"], F3["reason_code"]))

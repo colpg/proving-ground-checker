@@ -165,6 +165,51 @@ for label, text in GIVEN_BAD:
 said(G.read_extra_cuts("") == [] and G.read_extra_cuts(json.dumps([X("x1"), X("x2", children=["k%d" % i for i in range(12)])]))[1]["children"][11] == "k11", "given cuts: no input is no cut, and twelve children are read", "")
 said(G.read_extra_cuts(json.dumps([X("x1", children=("b",))])) == [X("x1", children=("b",))], "given cuts: one child is read", "")
 
+# ---- a check that is asked to keep to some problems: their challenges, their negations', and those of the cuts that name one ----
+CUT2, CUT3 = 'id = "c2"\nparent = "d"\nchildren = ["e", "f"]\ntheorem = "G.c2"\n', 'id = "c3"\nparent = "f"\nchildren = ["a"]\ntheorem = "G.c3"\n'
+five = goal(problems=(("a", "prove"), ("b", "settle"), ("d", "prove"), ("e", "settle"), ("f", "prove")), cuts=(("c", CUT), ("c2", CUT2), ("c3", CUT3)))
+maps = lambda F: tuple(sorted(F[m]) for m in G.MAPS)
+stand_in(); W = quiet(G.fingerprints, five, 600)
+said(W["state"] == "passed" and maps(W) == (["a", "b", "d", "e", "f"], ["b", "e"], ["c", "c2", "c3"]) and "of the" not in W["message"], "only: with none named, every challenge of the goal is made, as before", W["message"])
+for label, only_, want in [
+    ("a problem that is a cut's parent: its challenge and that cut's", ["d"], (["d"], [], ["c2"])),
+    ("a problem to settle that is a cut's child: its challenge, its negation's and that cut's", ["b"], (["b"], ["b"], ["c"])),
+    ("a problem that is the parent of one cut and a child of another: both cuts", ["a"], (["a"], [], ["c", "c3"])),
+    ("two children of one cut, one of them the parent of another", ["e", "f"], (["e", "f"], ["e"], ["c2", "c3"])),
+    ("the names in another order", ["f", "e"], (["e", "f"], ["e"], ["c2", "c3"])),
+    ("every problem of the goal", ["a", "b", "d", "e", "f"], maps(W)),
+]:
+    stand_in(); F = quiet(G.fingerprints, five, 600, (), only_)
+    same = all(F[m][k] == W[m][k] for m in G.MAPS for k in F[m])
+    said(F["state"] == "passed" and maps(F) == want and same, "only: " + label, "%s; %s" % (F["state"], maps(F)))
+stand_in(); F = quiet(G.fingerprints, five, 600, (), ["d"])
+said("2 challenges" in F["message"] and "of the 10 the goal has" in F["message"] and "that were named, 1 in number" in F["message"], "only: the message says how many of the goal's challenges were made, and why", F["message"])
+for label, only_ in [("a name that is no problem of the goal", ["nope"]), ("one such name among problems", ["a", "nope", "b"]), ("the id of a cut", ["c2"])]:
+    stand_in(); F = quiet(G.fingerprints, five, 600, (), only_)
+    said((F["state"], F["reason_code"]) == ("failed", "only_names_no_problem") and none(F), "only: %s fails the check, with no fingerprint" % label, "%s %s: %s" % (F["state"], F["reason_code"], F["message"][:60]))
+stand_in(fail={("d", "proof"), ("e", "refutation"), ("c2", "cut")}); F = quiet(G.fingerprints, five, 600, (), ["b"])
+said(F["state"] == "passed" and maps(F) == (["b"], ["b"], ["c"]), "only: a challenge that would not build, of a problem that was not named, is not made", "%s %s" % (F["state"], F["reason_code"]))
+for label, fail_ in [("the challenge of a problem that was named", {("b", "proof")}), ("the negation's", {("b", "refutation")}), ("the challenge of a cut that names it", {("c", "cut")})]:
+    stand_in(fail=fail_); F = quiet(G.fingerprints, five, 600, (), ["b"])
+    said((F["state"], F["reason_code"]) == ("failed", "challenge_does_not_build") and none(F), "only: %s does not build: the check fails" % label, "%s %s" % (F["state"], F["reason_code"]))
+broken = goal(problems=(("a", "prove"), ("b", "settle"), ("d", "prove")), extra=[("proving-ground/problems/d.toml", "id = \"d\"\nkind = \"prove\"\n")])
+stand_in(); F = quiet(G.fingerprints, broken, 600, (), ["a"])
+said((F["state"], F["reason_code"]) == ("failed", "manifest_unreadable") and none(F), "only: the goal is still read whole: a manifest of a problem that was not named, if it cannot be read, fails it", "%s %s" % (F["state"], F["reason_code"]))
+stand_in(); F = quiet(G.fingerprints, five, 600, [X("x1", parent="d", children=("e", "f"))], ["a"])
+said(F["state"] == "passed" and maps(F) == (["a"], [], ["c", "c3"]) and F["extra_cut_fingerprints"] == {"x1": H("x1", "cut")}, "only: a cut that is given beside is made whatever it names", "%s; given: %s" % (F["state"], sorted(F["extra_cut_fingerprints"])))
+stand_in(slow=1.2); F = quiet(G.fingerprints, five, 2, (), ["d"])
+said((F["state"], F["reason_code"]) == ("failed", "challenges_out_of_time") and "of 2 challenges" in F["message"], "only: the time is counted against the challenges that were to be made", F["message"][:60])
+# The reader of the input. Each of these must be refused before any job goes on.
+ONLY_BAD = [("not JSON", "["), ("not a list", "{}"), ("a name by itself", '"a"'), ("nothing", "null"), ("a list that names nothing", "[]"), ("a number", "[1]"), ("a list in the list", '[["a"]]'),
+            ("a name that is no identifier", '["A"]'), ("a name that is a path", '["../a"]'), ("a name that is a command", '["$(id)"]'), ("a name with a line break", '["a\\nb"]'), ("an empty name", '[""]'),
+            ("a problem named twice", '["a", "b", "a"]'), ("more problems than a check takes", json.dumps(["p%d" % i for i in range(G.MAX_ONLY + 1)])), ("a text longer than the input may be", " " * (G.MAX_ONLY_TEXT + 1))]
+for label, text in ONLY_BAD:
+    try: G.read_only(text); refused_ = None
+    except AssertionError as e: refused_ = str(e)
+    said(refused_ is not None, "only: the input is refused for " + label, (refused_ or "READ")[:60])
+said(G.read_only("") is None and G.read_only('["b", "a"]') == ["b", "a"] and len(G.read_only(json.dumps(["p%d" % i for i in range(G.MAX_ONLY)]))) == G.MAX_ONLY,
+     "only: no input is the whole goal, names are read in the order given, and %d of them are read" % G.MAX_ONLY, "")
+
 full = goal(extra=[("Proofs/a.lean", "x"), ("Proofs/b_neg.lean", "x"), ("Cuts/c.lean", "x"), ("Proofs/README.md", "x"), ("Proofs/Odd Name.lean", "x"), ("Proofs/sub/deep.lean", "x")])
 stand_in(); B = quiet(G.plain_build, full, 60, 600)
 said(B["state"] == "done" and B["files"] == 3 and B["not_building"] == [] and B["not_reached"] == [], "build: only Proofs/<id>.lean and Cuts/<id>.lean are answer files", "%s, %d files" % (B["state"], B["files"]))
@@ -203,6 +248,10 @@ def contract(R):
         bad.append("extra_cuts")
     elif R.get("outcome") != "passed" and (x["fingerprints"] or x["refused"]): bad.append("given cuts beside a finding that is not passed")
     if R.get("outcome") == "passed" and not R.get("fingerprints"): bad.append("passed without fingerprints")
+    if "only" in R:
+        if not (isinstance(R["only"], list) and R["only"] and all(isinstance(i, str) and ID_.fullmatch(i) for i in R["only"]) and len(set(R["only"])) == len(R["only"])): bad.append("only")
+        elif R.get("outcome") == "passed" and (sorted(R["fingerprints"]) != sorted(R["only"]) or not set(R["negation_fingerprints"]) <= set(R["only"])): bad.append("fingerprints that are not those of the problems named in only")
+        elif R.get("outcome") == "passed" and (R.get("plain_build") or {}).get("skipped") is not True: bad.append("only beside a plain build")
     if R.get("outcome") != "passed" and (R.get("fingerprints") or R.get("negation_fingerprints") or R.get("not_building")): bad.append("fingerprints beside a finding that is not passed")
     return bad
 
@@ -297,6 +346,41 @@ for label, change in [("a fault kind beside `passed`", dict(fault_kind="machine"
                       ("a file that is no answer file", dict(not_building=["Proofs/../x.lean"])), ("another kind of report", dict(kind="proving-ground.verdict.v2"))]:
     said(bool(contract(dict(G.report(ENV, BOTH, done()), **change))), "contract: it is not satisfied by " + label, "")
 
+# ---- the report, when the check was asked to keep to some problems ----
+SKIPPED = dict(BOTH, build="skipped")
+oenv = lambda only_='["a", "b"]', **kw: env(**dict(dict(ONLY=only_, BUILD="skip"), **kw))
+ONLY_REPORT = [
+    ("the two problems named, and their fingerprints", oenv(), SKIPPED, None, ("passed", "passed", None), ["a", "b"]),
+    ("the names in another order", oenv('["b", "a"]'), SKIPPED, None, ("passed", "passed", None), ["b", "a"]),
+    ("one problem named, and its fingerprint alone", oenv('["a"]', FINGERPRINTS=json.dumps({"a": "1" * 64}), NEGATIONS="{}"), SKIPPED, None, ("passed", "passed", None), ["a"]),
+    ("one problem named, and a fingerprint more arrived", oenv('["a"]', NEGATIONS="{}"), SKIPPED, None, ("fault", "fingerprints_output", "machine"), ["a"]),
+    ("three problems named, and two fingerprints arrived", oenv('["a", "b", "d"]'), SKIPPED, None, ("fault", "fingerprints_output", "machine"), ["a", "b", "d"]),
+    ("two named, and the fingerprints of two others arrived", oenv('["d", "e"]'), SKIPPED, None, ("fault", "fingerprints_output", "machine"), ["d", "e"]),
+    ("one named, and the negation of another arrived", oenv('["a"]', FINGERPRINTS=json.dumps({"a": "1" * 64})), SKIPPED, None, ("fault", "fingerprints_output", "machine"), ["a"]),
+    ("problems named, and the plain build ran", oenv(BUILD="all"), BOTH, done(), ("fault", "fingerprints_output", "machine"), ["a", "b"]),
+    ("problems named, and no word on the plain build", {k: v for k, v in oenv().items() if k != "BUILD"}, BOTH, done(), ("fault", "fingerprints_output", "machine"), ["a", "b"]),
+    ("problems named, and the build job ran though it was to be left out", oenv(), BOTH, done(), ("fault", "build_job", "machine"), ["a", "b"]),
+    ("the input itself cannot be read by the report job", oenv("[{"), SKIPPED, None, ("fault", "fingerprints_output", "machine"), None),
+    ("a list that names nothing", oenv("[]"), SKIPPED, None, ("fault", "fingerprints_output", "machine"), None),
+    ("a name that is no problem of the goal", oenv('["a", "nope"]', STATE="failed", REASON="only_names_no_problem", FINGERPRINTS="{}", NEGATIONS="{}", CUTS="{}"), SKIPPED, None, ("failed", "only_names_no_problem", None), ["a", "nope"]),
+    ("a challenge of a named problem does not build", oenv(STATE="failed", REASON="challenge_does_not_build"), SKIPPED, None, ("failed", "challenge_does_not_build", None), ["a", "b"]),
+    ("the machine was not working", oenv(STATE="fault", REASON="controls"), SKIPPED, None, ("fault", "controls", "machine"), ["a", "b"]),
+    ("the fingerprints job did not finish", oenv(), dict(SKIPPED, fingerprints="failure"), None, ("fault", "fingerprints_job", "machine"), ["a", "b"]),
+]
+for label, e, jobs, build, want, named in ONLY_REPORT:
+    R = json.loads(json.dumps(G.report(e, jobs, build)))
+    got = (R.get("outcome"), R.get("reason_code"), R.get("fault_kind")); bad = contract(R)
+    good = got == want and not bad and R.get("only") == named and (sorted(R["fingerprints"]) == sorted(named) and R["plain_build"] == {"skipped": True} if want[0] == "passed" else not R["fingerprints"])
+    said(good, "report, only: " + label, "%s %s%s; only %s%s" % (got[0], got[1], " [%s]" % got[2] if got[2] else "", R.get("only"), "; BREAKS THE CONTRACT: %s" % bad if bad else ""))
+whole_ = G.report(env(BUILD="skip"), SKIPPED, None)
+said("only" not in G.report(ENV, BOTH, done()) and "only" not in whole_ and "only" not in G.report(env(ONLY=""), BOTH, done()) and whole_["fingerprints"] == FP, "report, only:   a report of the whole goal has no such field", "")
+R = G.report(oenv(EXTRA_CUTS=ASKED, EXTRA=json.dumps(XFP), EXTRA_REFUSED=json.dumps(XNO)), SKIPPED, None)
+said(R["outcome"] == "passed" and R["only"] == ["a", "b"] and R["extra_cuts"] == {"fingerprints": XFP, "refused": XNO} and not contract(R), "report, only:   with cuts given beside, it says both", "")
+for label, change in [("a fingerprint of a problem that was not named", dict(fingerprints=dict(FP, d="5" * 64))), ("a named problem without a fingerprint", dict(fingerprints={"a": "1" * 64})),
+                      ("the negation of a problem that was not named", dict(negation_fingerprints={"d": "3" * 64})), ("a list that names nothing", dict(only=[])), ("a name twice", dict(only=["a", "b", "a"], fingerprints=FP)),
+                      ("a plain build that was counted", dict(plain_build={"did_not_build": 0, "not_reached": 0}))]:
+    said(bool(contract(dict(G.report(oenv(), SKIPPED, None), **change))), "contract: with only, it is not satisfied by " + label, "")
+
 # ---- the lies of the goal-lies workflow, without a run ----
 # What each lie's build job hands on must lead the report where goal_lie.py says the run must end,
 # and a report that believed the lie must be found wrong by the check the workflow's last job makes.
@@ -353,7 +437,13 @@ INPUTS = [("every input as The Colony sends it", {}, 0), ("a nightly check with 
           ("a check kind of its own", {"CHECK_KIND": "weekly"}, 2), ("a budget below 60", {"BUDGET": "59"}, 2), ("a budget above 1500", {"BUDGET": "1501"}, 2),
           ("a budget that is not a number", {"BUDGET": "15m"}, 2), ("a budget with a leading zero", {"BUDGET": "0900"}, 2),
           ("the plain build left out", {"BUILD": "skip"}, 0), ("the plain build asked for by name", {"BUILD": "all"}, 0), ("a build of some other kind", {"BUILD": "some"}, 2),
-          ("a build that is a command", {"BUILD": "$(id)"}, 2), ("a nightly check with the build left out", {"CHECK_KIND": "nightly", "BUILD": "skip"}, 2)]
+          ("a build that is a command", {"BUILD": "$(id)"}, 2), ("a nightly check with the build left out", {"CHECK_KIND": "nightly", "BUILD": "skip"}, 2),
+          ("problems to keep to, with the build left out", {"ONLY": '["a", "b"]', "BUILD": "skip"}, 0), ("  and cuts given beside", {"ONLY": '["a"]', "BUILD": "skip", "EXTRA_CUTS": ASKED}, 0),
+          ("problems to keep to that are no input at all", {"ONLY": ""}, 0), ("problems to keep to, with the build asked for", {"ONLY": '["a"]', "BUILD": "all"}, 2),
+          ("problems to keep to, with no word on the build", {"ONLY": '["a"]'}, 2), ("problems to keep to in a nightly check", {"ONLY": '["a"]', "CHECK_KIND": "nightly"}, 2),
+          ("  in a nightly check with the build left out", {"ONLY": '["a"]', "CHECK_KIND": "nightly", "BUILD": "skip"}, 2), ("a list that names no problem", {"ONLY": "[]", "BUILD": "skip"}, 2),
+          ("problems to keep to that are not JSON", {"ONLY": "[", "BUILD": "skip"}, 2), ("a problem to keep to that is a command", {"ONLY": '["$(id)"]', "BUILD": "skip"}, 2),
+          ("a problem named twice", {"ONLY": '["a", "a"]', "BUILD": "skip"}, 2)]
 for label, change, want in INPUTS:
     rc = subprocess.run(["bash", os.path.join(HERE, "goal_inputs.sh")], env=dict({"PATH": os.environ["PATH"]}, **dict(GOOD, **change)), capture_output=True, text=True)
     said(rc.returncode == want, "inputs: " + label, rc.stdout.strip()[:40])

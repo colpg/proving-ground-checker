@@ -23,4 +23,17 @@ import goal_check
 try: goal_check.read_extra_cuts(os.environ.get("EXTRA_CUTS", ""))
 except AssertionError as e: sys.exit(str(e))
 ' || { echo "extra_cuts"; exit 2; }
+# The problems the check is to keep to, if any: read by the reader the goal check itself uses. They go only with a
+# plain build that is left out, since the plain build is of the whole goal. A nightly check always builds (above),
+# so it can keep to no problems.
+JUDGE="$(cd "$(dirname "$0")" && pwd)" python3 -c '
+import os, sys
+sys.path.insert(0, os.environ["JUDGE"])
+import goal_check
+try: goal_check.read_only(os.environ.get("ONLY", ""))
+except AssertionError as e: sys.exit(str(e))
+' || { echo "only"; exit 2; }
+if [ -n "${ONLY:-}" ]; then
+  [ "${BUILD:-all}" = skip ] || { echo "only"; exit 2; }
+fi
 echo "every input matches its pattern"

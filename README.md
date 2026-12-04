@@ -394,6 +394,7 @@ Reasons for `failed`:
 | `dependencies_refused` | A dependency is not on the allow-list, or the goal has a `lakefile.lean` |
 | `manifest_unreadable` | A manifest under `proving-ground/` cannot be read, or a challenge cannot be written from it |
 | `no_problems` | The goal has no problem |
+| `only_names_no_problem` | The check was asked to keep to some problems, and one of the names is no problem of the goal at this commit |
 | `challenge_does_not_build` | At least one challenge does not build or cannot be exported. `failed_challenges` names up to twenty |
 | `challenges_out_of_time` | The challenges were not all made inside ninety minutes |
 | `too_many_problems` | The fingerprints do not fit in a job output. The limit is near a thousand problems |
@@ -445,6 +446,29 @@ its own challenges alone, and a report that is not `passed` says nothing of the 
 input's text is refused before any job goes on if it is not such a list, or names an identifier
 twice. `Cuts/<id>.lean` of a given cut counts as an answer file of the goal, so the `build` job's
 word that it does not build is listed like any other.
+
+**Keeping to some problems.** A goal check takes an input `only`: a JSON list of 1 to 500 problem
+identifiers. The goal is still read whole, and a manifest that cannot be read fails it as before.
+But the `fingerprints` job then makes only the challenges of the problems that were named, of the
+negations of those among them that are to settle, and of the goal's cuts that name one of them as
+parent or as child. Each has the fingerprint it has in a check of the whole goal. This is for a
+caller that knows which problems a commit added and has the other fingerprints already: on a goal
+with hundreds of problems, making every challenge again is most of what such a check takes.
+
+- The report then has a field `only`, the list as it was given, and `fingerprints` holds exactly
+  those problems. A report of the whole goal has no such field. So a report of part of a goal
+  cannot be read as a report of the whole, and a problem that is absent from it has not lost its
+  fingerprint: nothing was asked of it.
+- A challenge that does not build fails the check only if it is one of those that were to be made.
+  Whether the rest of the goal still builds is for a check of the whole goal to say.
+- A name that is no problem of the goal at this commit fails the check with
+  `only_names_no_problem`, before anything is built, and no fingerprint is given.
+- `only` goes only with `build: skip`, since the plain build is of the whole goal. So a `nightly`
+  check, which always builds, can keep to no problems. The input is refused before any job goes
+  on if it is not such a list, names nothing, or names a problem twice. If the fingerprints that
+  reach the `report` job are not exactly those of the problems that were named, the outcome is a
+  fault.
+- Cuts that are given beside the goal's own are made whatever they name.
 
 ## Limits, stated plainly
 
