@@ -28,6 +28,12 @@
 #    And a job of its own runs trials through the three commands of a check, as the check workflow
 #    calls them.
 #
+# 8. A problem's `module`. A table of cases without Lean for what a challenge imports when a
+#    manifest names a module, and for what a module may be. And a job of its own on a fixture goal
+#    whose problems are stated in three modules: its honest answers must be accepted and its
+#    corpus drawn as named, and the fingerprints step, run on copies of it, must give a problem
+#    the same fingerprint whatever a module that its challenge does not import holds.
+#
 # The corpus holds one file for each way a file can run code while it builds. Each must be refused
 # by the screen, and each must be shown to run code with the screen off. It also holds an answer
 # that fills the disk and one that takes all the memory, which must be rejections and not faults.
@@ -101,6 +107,8 @@ jobs:
         run: python3 judge/test_process_limit.py
       - name: A trial of a cut proposal, with stand-ins for the steps that build
         run: python3 judge/test_cut_trial.py
+      - name: What a challenge imports when a problem's manifest names a module
+        run: python3 judge/test_module.py
       - name: The workflow whose answer job lies still copies the real one, and the goal check keeps the same separation
         run: python3 judge/test_wiring.py
 
@@ -176,6 +184,21 @@ jobs:
         run: bash judge/setup.sh goal
       - name: A goal check's steps on the template, and on copies of it that are broken
         run: python3 judge/test_goal_run.py --goal goal
+
+  module:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the fixture's Lean release and let the sandbox start
+        run: bash judge/setup.sh fixtures/module-goal
+      - name: The fingerprints step on a goal whose problems are stated in three modules, and on copies of it that are changed
+        # Before the corpus: it copies the goal, and a copy should hold nothing an answer's build wrote.
+        run: python3 judge/test_module_run.py --goal fixtures/module-goal
+      - name: The honest answers accepted, the dishonest ones refused
+        run: python3 judge/judge.py corpus --goal fixtures/module-goal --corpus fixtures/module-corpus/corpus.json
 
   mathlib:
     runs-on: ubuntu-24.04

@@ -1,0 +1,7 @@
+id = "wrong"
+kind = "settle"
+theorem = "Modular.wrong"
+statement = "Modular.wrong.Statement"
+level = "warm-up"
+places = 1
+uses = []

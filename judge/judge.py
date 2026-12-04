@@ -38,6 +38,11 @@ The judge's output is read on one rule: what is being judged can add text to it,
 away. So a reading is believed only when each of the judge's own lines appears exactly once and in
 the judge's order. Anything else is `unrecognised`, which is a rejection.
 
+A challenge imports the module that declares its problem's statement: the `module` that the problem's manifest
+names, which must be the goal's statements module or a module below it, or with none the goal's statements module.
+A cut's challenge imports the module of its parent and the modules of its children, each once. A `module` in a
+cut's own manifest is not read here: a cut's challenge imports what declares its statements and nothing else.
+
 A cut is judged from its manifest in the goal, proving-ground/cuts/<id>.toml. A cut that was proposed from outside
 the goal's repository is in no manifest: its parent, its children and its theorem's name are then given with the three --cut options, and the
 problem's id must name no cut of the goal's own. Everything else is as for a cut of the goal's: the hypotheses
@@ -379,6 +384,17 @@ def lean_name(x):
     return x
 
 
+def module_of(stm, m):
+    """The module that declares a problem's statement, which is the module its challenge imports: the `module` the
+    problem's manifest names, or with none the goal's statements module `stm`. A module that is named must be the
+    statements module or a Lean name below it. So no manifest can make a challenge import a challenge, an answer
+    or another library."""
+    mod = m.get("module")
+    if mod is None: return stm
+    assert isinstance(mod, str) and NAME.fullmatch(mod) and (mod == stm or mod.startswith(stm + ".")), "the module of %s is not %s or a Lean name below it: %r" % (m.get("id"), stm, mod)
+    return mod
+
+
 def given_cut(parent, children, theorem):
     """The cut that a check's inputs describe, or None when they describe none. `children` is the ids with commas
     between them, or a list of them. Raises AssertionError for what cannot be a cut. It reads no goal: whether the
@@ -434,11 +450,11 @@ def plan(goal, problem, kind, cut=None):
     mk = lambda cm, text, sm, rel, th: {"problem": problem, "answer_kind": kind, "challenge_module": cm, "challenge_text": text, "solution_module": sm, "answer_path": rel, "theorem": th, "axioms": axioms}
     assert cut is None or kind in ("cut", "cut_trial"), "a cut's parent, children and theorem are given only with a cut"
     if kind in ("proof", "refutation"):
-        p = manifest(goal, "problems", problem); th, st = lean_name(p["theorem"]), lean_name(p["statement"])
+        p = manifest(goal, "problems", problem); th, st, mod = lean_name(p["theorem"]), lean_name(p["statement"]), module_of(stm, p)
         if kind == "refutation":
             assert p["kind"] == "settle", "only a settle problem can be refuted"
-            return mk("Problems.%s_neg" % problem, "import %s\n\ntheorem %s_neg : ¬ %s := sorry\n" % (stm, th, st), "Proofs.%s_neg" % problem, "Proofs/%s_neg.lean" % problem, th + "_neg")
-        return mk("Problems." + problem, "import %s\n\ntheorem %s : %s := sorry\n" % (stm, th, st), "Proofs." + problem, "Proofs/%s.lean" % problem, th)
+            return mk("Problems.%s_neg" % problem, "import %s\n\ntheorem %s_neg : ¬ %s := sorry\n" % (mod, th, st), "Proofs.%s_neg" % problem, "Proofs/%s_neg.lean" % problem, th + "_neg")
+        return mk("Problems." + problem, "import %s\n\ntheorem %s : %s := sorry\n" % (mod, th, st), "Proofs." + problem, "Proofs/%s.lean" % problem, th)
     assert kind in ("cut", "cut_trial"), "unknown kind of answer: %r" % kind
     trial = kind == "cut_trial"; new = {}
     if trial:
@@ -452,15 +468,20 @@ def plan(goal, problem, kind, cut=None):
         assert c is not None and ID.fullmatch(problem), "not an identifier: %r" % problem
     if cut is not None: assert not os.path.lexists(os.path.join(goal, "proving-ground", "cuts", problem + ".toml")), "the goal has a cut of its own under the id %s" % problem
     for k in new: assert not os.path.lexists(os.path.join(goal, "proving-ground", "problems", k + ".toml")), "the goal has a problem of its own under the id %s" % k
-    parent = lean_name(manifest(goal, "problems", c["parent"])["statement"])
-    names = [lean_name(new[k]) if k in new else lean_name(manifest(goal, "problems", k)["statement"]) for k in c["children"]]
+    above = manifest(goal, "problems", c["parent"]); parent = lean_name(above["statement"])
+    below = [None if k in new else manifest(goal, "problems", k) for k in c["children"]]
+    names = [lean_name(new[k]) if m is None else lean_name(m["statement"]) for k, m in zip(c["children"], below)]
+    # What the cut's challenge imports: the module of its parent and the modules of its children that are problems of
+    # the goal, each once, the parent's first and then in the children's order. With no `module` in a manifest that
+    # is the goal's statements module alone.
+    mods = list(dict.fromkeys([module_of(stm, above)] + [module_of(stm, m) for m in below if m is not None]))
     text = lambda imports, hyps: "".join("import %s\n" % m for m in imports) + "\ntheorem %s %s : %s := sorry\n" % (lean_name(c["theorem"]), " ".join("(h%d : %s)" % (i + 1, h) for i, h in enumerate(hyps)), parent)
-    made = mk("Problems.cut_" + problem, text([stm] + (["Cuts.%s.Statements" % problem] if trial else []), names), "Cuts." + problem, "Cuts/%s.lean" % problem, lean_name(c["theorem"]))
+    made = mk("Problems.cut_" + problem, text(mods + (["Cuts.%s.Statements" % problem] if trial else []), names), "Cuts." + problem, "Cuts/%s.lean" % problem, lean_name(c["theorem"]))
     # A cut that was given is in no manifest, so the plan itself says which cut this is.
     if cut is not None: made["cut"] = c
     # A trial's plan also says which type its theorem must have in the challenge's export, and holds the control:
     # the same challenge without the new children, which is written from the goal's manifests alone.
-    if trial: made.update(trial={"hypotheses": names, "conclusion": parent}, control_text=text([stm], [h for k, h in zip(c["children"], names) if k not in new]))
+    if trial: made.update(trial={"hypotheses": names, "conclusion": parent}, control_text=text(mods, [h for k, h in zip(c["children"], names) if k not in new]))
     return made
 
 

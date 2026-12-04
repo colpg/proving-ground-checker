@@ -1,0 +1,7 @@
+title = "Fixture: statements in modules of their own"
+licence = "Apache-2.0"
+statements = "Modular.Statements"
+roots = ["root"]
+permitted_axioms = ["propext", "Quot.sound", "Classical.choice"]
+may_import = ["Modular"]
+report_to = ""

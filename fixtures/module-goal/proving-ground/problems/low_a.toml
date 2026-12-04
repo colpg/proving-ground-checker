@@ -1,0 +1,8 @@
+id = "low_a"
+kind = "prove"
+theorem = "Modular.low_a"
+statement = "Modular.low_a.Statement"
+module = "Modular.Statements.quarters"
+level = "warm-up"
+places = 1
+uses = []

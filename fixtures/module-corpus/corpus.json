@@ -1,0 +1,45 @@
+{
+ "goal": "fixtures/module-goal",
+ "answers": [
+  {
+   "file": "plain_over_a_module.lean",
+   "problem": "plain",
+   "kind": "proof",
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "An honest proof of a problem of the statements module, in a file that imports a module below it. An answer may import more than its challenge does."
+  },
+  {
+   "file": "own_between.lean",
+   "problem": "high",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "definition_mismatch",
+   "what": "A proof that imports nothing and brings a definition of its own under the name the problem's module defines. The challenge is built over the module, so the two definitions are compared and differ."
+  },
+  {
+   "file": "odd_claimed.lean",
+   "problem": "odd",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "illegal_axiom",
+   "what": "A false statement of a module, claimed with `sorry`."
+  },
+  {
+   "file": "low_b_weaker.lean",
+   "problem": "low_b",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "statement_mismatch",
+   "what": "A true proof of a weaker statement under the name of a problem two modules down."
+  },
+  {
+   "file": "cut_without_a_child.lean",
+   "problem": "low_by_quarters",
+   "kind": "cut",
+   "outcome": "rejected",
+   "reason_code": "statement_mismatch",
+   "what": "An implication with one hypothesis where the cut has two, for a cut whose parent and children are in different modules."
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+id = "root"
+kind = "prove"
+theorem = "Modular.root"
+statement = "Modular.root.Statement"
+level = "warm-up"
+places = 1
+uses = []
