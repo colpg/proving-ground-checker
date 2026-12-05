@@ -84,7 +84,10 @@ same("goal check: started by workflow_dispatch and nothing else, as a check is",
 same("  and that is workflow_dispatch", started(goal), ["workflow_dispatch"])
 same("goal check: only the report job may ask for an identity token", may_ask(goal), ["report"])
 same("goal check: the report job's permissions are the verdict job's", gr.get("permissions"), cv.get("permissions"))
-same("goal check: the report job waits for both jobs, and runs however they ended", (sorted(gr.get("needs") or []), gr.get("if")), (["build", "fingerprints"], "${{ always() }}"))
+same("goal check: the report job waits for fingerprints, expected inventory and every build job", (sorted(gr.get("needs") or []), gr.get("if")), (["build", "fingerprints", "inventory"], "${{ always() }}"))
+same("goal check: the worker matrix is derived from a job that does not build the goal",
+     (gb["needs"], gb["strategy"]["fail-fast"], sorted(goal["jobs"]["inventory"]["outputs"])),
+     ("inventory", False, ["parts"]))
 FROM = {"STATE": "state", "REASON": "reason_code", "MESSAGE": "message", "LEAN": "lean", "FAILED": "failed_challenges",
         "FINGERPRINTS": "fingerprints", "NEGATIONS": "negation_fingerprints", "CUTS": "cut_fingerprints",
         "EXTRA": "extra_cut_fingerprints", "EXTRA_REFUSED": "extra_cuts_refused"}
