@@ -101,6 +101,8 @@ jobs:
       - name: Honest answers accepted, and every corpus file read as the corpus says
         run: python3 judge/judge.py corpus --goal goal --corpus corpus/corpus.json
 
+      - name: What the setup script hands on, on GitHub Actions and anywhere else
+        run: python3 judge/test_setup.py
       - name: How the judge's output is read, and that added text never changes a reading
         run: python3 judge/test_classify.py
       - name: The screen for files that run code
