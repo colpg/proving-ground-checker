@@ -71,7 +71,7 @@ real = (judge.controls, judge.make_challenge, judge.in_sandbox, judge.oom_kills)
 H = lambda ident, kind: ("%s/%s" % (ident, kind)).encode().hex().ljust(64, "0")[:64]
 
 
-def stand_in(controls=(True, True), fail=(), slow=0.0, oom=(), slow_given=0.0):
+def stand_in(controls=(True, True), fail=(), slow=0.0, oom=(), slow_given=0.0, clock=()):
     """Controls that pass or fail before and after; challenges and answers that fail by name. `slow` is the
     seconds every challenge takes, and `slow_given` the seconds the challenge of a cut that was given takes."""
     count = {"oom": 0}
@@ -82,7 +82,7 @@ def stand_in(controls=(True, True), fail=(), slow=0.0, oom=(), slow_given=0.0):
         return {"fingerprint": H(ident, kind), "seconds": 0.0, "export_bytes": 1000}
     def build(cmd, goal_, timeout, stdout_to=None, watch=None):
         if cmd[-1] in oom: count["oom"] += 1
-        return (1 if cmd[-1] in fail else 0), "", "", 0.0
+        return (None if cmd[-1] in clock else 1 if cmd[-1] in fail else 0), "", "", 0.0      # None: the time limit, as judge.run gives it
     judge.make_challenge, judge.in_sandbox, judge.oom_kills = make, build, (lambda: count["oom"])
 
 
@@ -219,6 +219,16 @@ stand_in(oom={"Cuts.c"}); B = quiet(G.plain_build, full, 60, 600)
 said(B["state"] == "done" and B["not_building"] == ["Cuts/c.lean"], "build: an answer the memory limit stopped is listed", str(B["not_building"]))
 stand_in(); B = quiet(G.plain_build, full, 60, 0)
 said(B["state"] == "done" and B["not_reached"] == ["Proofs/a.lean", "Proofs/b_neg.lean", "Cuts/c.lean"], "build: an answer not reached inside the time is listed as not reached", str(len(B["not_reached"])))
+# The clock stops a build. Whose clock it was decides what is known: with 30 seconds of the run left and a budget of 60,
+# the run's; with 600 left, the file's own.
+stand_in(clock={"Proofs.a"}); B = quiet(G.plain_build, full, 60, 30)
+said(B["state"] == "done" and B["not_reached"] == ["Proofs/a.lean"] and B["not_building"] == [], "build: an answer the run's own deadline cut off is not reached, and is not called a failure", "%s | %s" % (B["not_building"], B["not_reached"]))
+stand_in(clock={"Proofs.a"}); B = quiet(G.plain_build, full, 60, 600)
+said(B["state"] == "done" and B["not_building"] == ["Proofs/a.lean"] and B["not_reached"] == [], "build: an answer that ran past its own budget did not build", "%s | %s" % (B["not_building"], B["not_reached"]))
+stand_in(fail={"Proofs.a"}); B = quiet(G.plain_build, full, 60, 30)
+said(B["state"] == "done" and B["not_building"] == ["Proofs/a.lean"] and B["not_reached"] == [], "build: an answer that fails with little of the run's time left still did not build", "%s | %s" % (B["not_building"], B["not_reached"]))
+stand_in(clock={"Cuts.c"}, oom={"Cuts.c"}); B = quiet(G.plain_build, full, 60, 30)
+said(B["state"] == "done" and B["not_building"] == ["Cuts/c.lean"] and B["not_reached"] == [], "build: an answer the memory limit stopped did not build, whatever the clock did", "%s | %s" % (B["not_building"], B["not_reached"]))
 for label, kw, code in [("a control that fails before the answers", dict(controls=(False, True)), "controls"), ("a control that fails after them", dict(controls=(True, False)), "controls_after")]:
     stand_in(**kw); B = quiet(G.plain_build, full, 60, 600)
     said(B["state"] == "fault" and B.get("reason_code") == code, "build: %s means the report says nothing" % label, "%s %s" % (B["state"], B.get("reason_code")))
@@ -242,6 +252,8 @@ def contract(R):
     for m in ("fingerprints", "negation_fingerprints"):
         if not (isinstance(R.get(m), dict) and all(ID_.fullmatch(k) and isinstance(v, str) and SHA_.fullmatch(v) for k, v in R[m].items())): bad.append(m)
     if not (isinstance(R.get("not_building"), list) and all(isinstance(f, str) and re.fullmatch(r"(?:Proofs|Cuts)/[a-z][a-z0-9_]{0,66}\.lean", f) for f in R["not_building"])): bad.append("not_building")
+    if not (isinstance(R.get("not_reached"), list) and all(isinstance(f, str) and re.fullmatch(r"(?:Proofs|Cuts)/[a-z][a-z0-9_]{0,66}\.lean", f) for f in R["not_reached"])): bad.append("not_reached")
+    if isinstance(R.get("not_building"), list) and isinstance(R.get("not_reached"), list) and set(map(str, R["not_building"])) & set(map(str, R["not_reached"])): bad.append("a file in both lists")
     x = R.get("extra_cuts")
     if not (isinstance(x, dict) and sorted(x) == ["fingerprints", "refused"] and isinstance(x["fingerprints"], dict) and all(ID_.fullmatch(k) and isinstance(v, str) and SHA_.fullmatch(v) for k, v in x["fingerprints"].items())
             and isinstance(x["refused"], list) and all(isinstance(r, dict) and sorted(r) == ["id", "message", "reason_code"] and ID_.fullmatch(r["id"]) and r["reason_code"] in ("unreadable", "challenge_does_not_build", "not_reached") for r in x["refused"])):
@@ -252,7 +264,7 @@ def contract(R):
         if not (isinstance(R["only"], list) and R["only"] and all(isinstance(i, str) and ID_.fullmatch(i) for i in R["only"]) and len(set(R["only"])) == len(R["only"])): bad.append("only")
         elif R.get("outcome") == "passed" and (sorted(R["fingerprints"]) != sorted(R["only"]) or not set(R["negation_fingerprints"]) <= set(R["only"])): bad.append("fingerprints that are not those of the problems named in only")
         elif R.get("outcome") == "passed" and (R.get("plain_build") or {}).get("skipped") is not True: bad.append("only beside a plain build")
-    if R.get("outcome") != "passed" and (R.get("fingerprints") or R.get("negation_fingerprints") or R.get("not_building")): bad.append("fingerprints beside a finding that is not passed")
+    if R.get("outcome") != "passed" and (R.get("fingerprints") or R.get("negation_fingerprints") or R.get("not_building") or R.get("not_reached")): bad.append("fingerprints beside a finding that is not passed")
     return bad
 
 
@@ -267,7 +279,7 @@ LIES = ["Proofs/other.lean", "Proofs/a_neg.lean", "Cuts/a.lean", "../../etc/pass
 REPORT = [
     ("both jobs done and every answer built", ENV, BOTH, done(), ("passed", "passed", None), []),
     ("the build names an answer of the goal", ENV, BOTH, done(not_building=["Proofs/b_neg.lean", "Proofs/a.lean"]), ("passed", "passed", None), ["Proofs/a.lean", "Proofs/b_neg.lean"]),
-    ("the build did not reach a cut inside its time", ENV, BOTH, done(not_reached=["Cuts/c.lean"]), ("passed", "passed", None), ["Cuts/c.lean"]),
+    ("the build did not reach a cut inside its time", ENV, BOTH, done(not_reached=["Cuts/c.lean"]), ("passed", "passed", None), []),
     ("the build names files that are no answer of the goal", ENV, BOTH, done(not_building=LIES, not_reached=LIES), ("passed", "passed", None), []),
     ("  and one that is, among them", ENV, BOTH, done(not_building=LIES + ["Proofs/a.lean"]), ("passed", "passed", None), ["Proofs/a.lean"]),
     ("the build job did not finish", ENV, dict(BOTH, build="failure"), done(), ("fault", "build_job", "answer_side"), []),
@@ -315,6 +327,16 @@ said(S["outcome"] == "passed" and S["plain_build"] == {"did_not_build": 0, "not_
 S = G.report(env(BUILD="skip"), dict(BOTH, build="skipped"), done(not_building=["Proofs/a.lean"]))
 said(S["plain_build"] == {"skipped": True} and S["not_building"] == [] and S["fingerprints"] == FP and S["cut_fingerprints"] == CUTS,
      "report:   a plain build left out is called skipped, names no answer, and the fingerprints are all there", str(S.get("plain_build")))
+N = G.report(ENV, BOTH, done(not_reached=["Cuts/c.lean"]))
+said(N["not_building"] == [] and N["not_reached"] == ["Cuts/c.lean"] and N["plain_build"] == {"did_not_build": 0, "not_reached": 1} and not contract(json.loads(json.dumps(N))),
+     "report:   a file the build did not reach is listed apart, and not as one that does not build", "%s | %s" % (N["not_building"], N["not_reached"]))
+N = G.report(ENV, BOTH, done(not_building=["Proofs/a.lean"], not_reached=["Proofs/a.lean", "Cuts/c.lean"]))
+said(N["not_building"] == ["Proofs/a.lean"] and N["not_reached"] == ["Cuts/c.lean"] and N["plain_build"] == {"did_not_build": 1, "not_reached": 1} and not contract(json.loads(json.dumps(N))),
+     "report:   a file the build job names in both lists did not build", "%s | %s" % (N["not_building"], N["not_reached"]))
+N = G.report(ENV, BOTH, done(not_reached=LIES + ["Proofs/a.lean"]))
+said(N["not_reached"] == ["Proofs/a.lean"] and N["not_building"] == [], "report:   only an answer file of the goal is listed as not reached, whatever the build job said", str(N["not_reached"]))
+N = G.report(env(BUILD="skip"), dict(BOTH, build="skipped"), done(not_reached=["Proofs/a.lean"]))
+said(N["not_reached"] == [] and N["plain_build"] == {"skipped": True}, "report:   a plain build left out lists nothing as not reached", str(N["not_reached"]))
 # ---- the report, when cuts were given ----
 ASKED = json.dumps([X("x1"), X("x2")]); XFP = {"x1": "6" * 64}; XNO = [{"id": "x2", "reason_code": "unreadable", "message": "FileNotFoundError: no such problem"}]
 genv = lambda **kw: env(**dict(dict(EXTRA_CUTS=ASKED, EXTRA=json.dumps(XFP), EXTRA_REFUSED=json.dumps(XNO)), **kw))
@@ -343,7 +365,8 @@ for label, change in [("a given cut's fingerprint beside `failed`", dict(outcome
     said(bool(contract(dict(G.report(genv(), BOTH, done()), **change))), "contract: it is not satisfied by " + label, "")
 # The control for the contract itself: each of these must be found wrong.
 for label, change in [("a fault kind beside `passed`", dict(fault_kind="machine")), ("a fault with no kind", dict(outcome="fault")), ("`passed` with no fingerprints", dict(fingerprints={})),
-                      ("a file that is no answer file", dict(not_building=["Proofs/../x.lean"])), ("another kind of report", dict(kind="proving-ground.verdict.v2"))]:
+                      ("a file that is no answer file", dict(not_building=["Proofs/../x.lean"])), ("a file that is no answer file, as not reached", dict(not_reached=["Proofs/../x.lean"])),
+                      ("a file in both lists", dict(not_building=["Proofs/a.lean"], not_reached=["Proofs/a.lean"])), ("another kind of report", dict(kind="proving-ground.verdict.v2"))]:
     said(bool(contract(dict(G.report(ENV, BOTH, done()), **change))), "contract: it is not satisfied by " + label, "")
 
 # ---- the report, when the check was asked to keep to some problems ----

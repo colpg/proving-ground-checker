@@ -112,7 +112,8 @@ def wrong_with(lie, R, why, env):
         if not fp or not neg or not cuts: wrong.append("a passed report of the template must give fingerprints for its problems, its negations and its cut")
         want = {"nothing": [], "one": [REAL], "every": every_answer(fp, neg, cuts)}[listed]
         if R.get("not_building") != want: wrong.append("wanted %s listed as not building, found %s" % (want, R.get("not_building")))
-    elif fp or neg or cuts or R.get("not_building"): wrong.append("a report that is not `passed` gives fingerprints or lists files")
+        if R.get("not_reached") != []: wrong.append("wanted nothing listed as not reached, found %s" % R.get("not_reached"))
+    elif fp or neg or cuts or R.get("not_building") or R.get("not_reached"): wrong.append("a report that is not `passed` gives fingerprints or lists files")
     return wrong
 
 
