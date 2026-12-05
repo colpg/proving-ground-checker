@@ -369,6 +369,20 @@ def report(env, jobs, build):
     return end("passed", "passed", said)
 
 
+def read_build(path, environ):
+    """What the build job, or its workers, handed over: a report, or None when nothing readable did."""
+    try:
+        if "BUILD_PLAN" in environ:
+            # An empty plan in a partitioned workflow must never fall back to a single artifact.
+            from pathlib import Path
+            return build_shards.collect(Path(path).parent, json.loads(environ["BUILD_PLAN"]), BUILD_KIND)
+        if path:
+            with open(path, encoding="utf-8") as src:
+                return json.load(src)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError): pass
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -410,16 +424,7 @@ def main():
         print(B["state"], B.get("reason_code", ""), "|", "%d files, %d did not build, %d not reached" % (B["files"], len(B["not_building"]), len(B["not_reached"]))); return
 
     # report: trusted with the finding. It runs nothing of the goal's.
-    build = None
-    try:
-        if "BUILD_PLAN" in os.environ:
-            # An empty plan in a partitioned workflow must never fall back to a single artifact.
-            from pathlib import Path
-            build = build_shards.collect(Path(A.build).parent, json.loads(os.environ["BUILD_PLAN"]), BUILD_KIND)
-        elif A.build:
-            with open(A.build, encoding="utf-8") as src:
-                build = json.load(src)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError): pass
+    build = read_build(A.build, os.environ)
     jobs = dict(x.split("=", 1) for x in A.jobs.split(",") if "=" in x)
     print(json.dumps(report(os.environ, jobs, build), indent=1))
 
