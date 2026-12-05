@@ -350,7 +350,10 @@ def read_strict(rc, out, err, theorem):
 
 def control(solution):
     """The judge on a pair of the checker's own files. Returns [outcome, reason code, message]."""
-    rc, out, err, _ = comparator(CONTROLS, "Challenge", solution, "Control.two_plus_two", STANDARD_AXIOMS, CONTROL_SECONDS)
+    # A machine on which Lean was never installed cannot judge. That is a fault with a name, written into a verdict
+    # like any other, and not a traceback that leaves the run with no verdict at all.
+    try: rc, out, err, _ = comparator(CONTROLS, "Challenge", solution, "Control.two_plus_two", STANDARD_AXIOMS, CONTROL_SECONDS)
+    except FileNotFoundError as e: return ["fault", "fault", ("a program the judge runs is not on this machine: %s" % e.filename)[:300]]
     if rc == 0 and OK_LINE in out: return ["accepted", "accepted", OK_LINE]
     lines = [l.strip() for l in (out + err).split("\n") if l.strip()]
     if rc == 1 and any(l.startswith("error: Illegal axiom detected: 'sorryAx'") for l in lines): return ["rejected", "illegal_axiom", "error: Illegal axiom detected: 'sorryAx'"]
@@ -861,7 +864,7 @@ def main():
         small = {x: p[x] for x in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "fingerprint", "cut", "trial") if x in p}
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-                f.write("fingerprint=%s\nplan=%s\ntoolchain=%s\n" % (p["fingerprint"], json.dumps(small), open(os.path.join(A.goal, "lean-toolchain"), encoding="utf-8").read().strip()))
+                f.write("fingerprint=%s\nplan=%s\n" % (p["fingerprint"], json.dumps(small)))          # the Lean release leaves in a step of its own, before this one
         print(json.dumps(dict(small, export_bytes=p["export_bytes"], seconds=p["seconds"]), indent=1)); return
 
     if A.cmd == "answer":

@@ -127,7 +127,7 @@ jobs:
     outputs:
       fingerprint: ${{ steps.make.outputs.fingerprint }}
       plan: ${{ steps.make.outputs.plan }}
-      toolchain: ${{ steps.make.outputs.toolchain }}
+      toolchain: ${{ steps.lean.outputs.toolchain }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -147,6 +147,9 @@ jobs:
       - name: Check the goal's dependencies against the allow-list, then bring them in with their build cache
         timeout-minutes: 15
         run: bash judge/deps.sh goal
+      - name: Say which Lean release the goal names, before anything is built
+        id: lean
+        run: echo "toolchain=$(tr -d '[:space:]' < goal/lean-toolchain)" >> "$GITHUB_OUTPUT"
       - name: Fetch the bundle of a trial
         # A trial's challenge imports the statements its proposal brings. No other challenge is given anything
         # but the goal.
@@ -227,8 +230,12 @@ jobs:
           persist-credentials: false
       - name: Match every input against its pattern
         run: bash judge/inputs.sh
+      # The controls need Lean. A challenge job that did not finish is a fault, with one exception: a trial whose
+      # answer job finished may have been refused for its own texts, and the judge then writes that rejection,
+      # after the controls as for any rejection. So Lean is installed for that case too. The release comes from
+      # the challenge job's step that read it before anything was built.
       - name: Install the Lean release the challenge job used, and let the sandbox start
-        if: ${{ needs.challenge.result == 'success' }}
+        if: ${{ needs.challenge.result == 'success' || (inputs.answer_kind == 'cut_trial' && needs.answer.result == 'success' && needs.challenge.outputs.toolchain != '') }}
         timeout-minutes: 8
         run: bash judge/setup.sh "$TOOLCHAIN"
       - name: Fetch the challenge's export
