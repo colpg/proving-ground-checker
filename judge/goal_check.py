@@ -254,10 +254,16 @@ def plain_build(goal, budget, total, shard=None):
     for rel in files:
         left = total - (time.time() - t0)
         if left < 1: B["not_reached"].append(rel); continue
-        rc, o, e, secs = judge.in_sandbox(["lake", "build", rel[:-5].replace("/", ".")], goal, max(1, min(budget, int(left))), watch=disk)
-        now = judge.oom_kills(); built = rc == 0 and now == killed; killed = now
-        if not built: B["not_building"].append(rel)
-        print("%-5s %-60s %6.1fs  %s" % ("built" if built else "NOT", rel, secs, "" if built else judge.first_error(o + e, "exit %s" % rc)[:120]), flush=True)
+        allowed = max(1, min(budget, int(left)))
+        rc, o, e, secs = judge.in_sandbox(["lake", "build", rel[:-5].replace("/", ".")], goal, allowed, watch=disk)
+        now = judge.oom_kills(); built = rc == 0 and now == killed
+        # The clock stopped it (an exit code of None), nothing else did, and the clock was what was left of the run and
+        # not the file's own budget: nothing is known of the file. One that runs past its own budget did not build.
+        cut_off = rc is None and now == killed and allowed < budget
+        killed = now
+        if cut_off: B["not_reached"].append(rel)
+        elif not built: B["not_building"].append(rel)
+        print("%-5s %-60s %6.1fs  %s" % ("built" if built else "CUT" if cut_off else "NOT", rel, secs, "" if built else judge.first_error(o + e, "exit %s" % rc)[:120]), flush=True)
     B["seconds"] = round(time.time() - t0, 1)
     ok, after = judge.controls(after=True); B["controls_after"] = after
     if not ok: return dict(B, reason_code="controls_after", message="the judge stopped working on this machine while the answers were built")
@@ -294,7 +300,7 @@ def report(env, jobs, build):
          "goal": {"repository": env.get("PG_GOAL_REPOSITORY"), "commit": env.get("PG_GOAL_COMMIT")},
          "checker": {x: env.get(e) for x, e in (("repository", "GITHUB_REPOSITORY"), ("sha", "GITHUB_SHA"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"), ("workflow_ref", "GITHUB_WORKFLOW_REF"), ("event", "GITHUB_EVENT_NAME"), ("actor", "GITHUB_ACTOR"), ("triggering_actor", "GITHUB_TRIGGERING_ACTOR"))},
          "jobs": jobs, "judge": {"lean": unquote(env.get("LEAN"))},
-         "fingerprints": {}, "negation_fingerprints": {}, "cut_fingerprints": {}, "not_building": [],
+         "fingerprints": {}, "negation_fingerprints": {}, "cut_fingerprints": {}, "not_building": [], "not_reached": [],
          # The cuts that were given beside the goal's own: a fingerprint for each, or the reason it has none.
          "extra_cuts": {"fingerprints": {}, "refused": []}}
     # The problems the check was asked to keep to. What was asked is read from the input itself, which every job
@@ -342,7 +348,7 @@ def report(env, jobs, build):
         # have written is read here.
         if jobs.get("build") != "skipped":
             return end("fault", "build_job", "the plain build was to be left out, and its job did not end as skipped")
-        R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused}, not_building=[], plain_build={"skipped": True})
+        R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused}, not_building=[], not_reached=[], plain_build={"skipped": True})
         return end("passed", "passed", said)
     lists = [build.get(k) for k in ("not_building", "not_reached")] if isinstance(build, dict) else []
     if jobs.get("build") != "success" or not lists or build.get("kind") != BUILD_KIND or build.get("state") != "done" or not all(isinstance(l, list) for l in lists):
@@ -350,9 +356,11 @@ def report(env, jobs, build):
     # Only a file that could be an answer of this goal is listed, whatever the build job said.
     known = {"Proofs/%s.lean" % i for i in fp} | {"Proofs/%s_neg.lean" % i for i in neg} | {"Cuts/%s.lean" % c for c in list(cuts) + asked}
     pick = lambda l: sorted({f for f in l if isinstance(f, str) and f in known})
-    broken, late = pick(lists[0]), pick(lists[1])
-    R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused}, not_building=sorted(set(broken + late))[:MAX_LISTED],
-             plain_build={"did_not_build": len(broken), "not_reached": len(late)})
+    # Two lists, never one: a file that did not build is a finding about the file, and one that was not reached is
+    # a finding about the run. A file named in both did not build.
+    broken = pick(lists[0]); late = [f for f in pick(lists[1]) if f not in broken]
+    R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused},
+             not_building=broken[:MAX_LISTED], not_reached=late[:MAX_LISTED], plain_build={"did_not_build": len(broken), "not_reached": len(late)})
     # Reaching every file is different from every file building, and from judging a theorem.
     if type(build.get("workers")) is int and 1 <= build["workers"] <= 4 and type(build.get("files")) is int:
         R["plain_build"].update(workers=build["workers"], files=build["files"],

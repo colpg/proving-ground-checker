@@ -464,8 +464,8 @@ The report says which of the two happened, under `plain_build`:
 
 | `plain_build` | Means |
 | --- | --- |
-| `{"did_not_build": n, "not_reached": m}` | The build ran. `not_building` lists those files, and a file that is not listed built |
-| `{"skipped": true}` | The build was left out, as asked. `not_building` is empty and says nothing: no answer was built, and none is known to build at this commit |
+| `{"did_not_build": n, "not_reached": m}` | The build ran. `not_building` lists the n files that did not build, and `not_reached` the m of which nothing is known: the run's time was over before them, or it ended while one was being built with less than its own budget left. A file in neither list built |
+| `{"skipped": true}` | The build was left out, as asked. `not_building` and `not_reached` are empty and say nothing: no answer was built, and none is known to build at this commit |
 
 Whether the build was left out is read from the input and from how GitHub says the `build` job
 ended. If `skip` was asked and that job ran all the same, or did not end as skipped, the outcome
