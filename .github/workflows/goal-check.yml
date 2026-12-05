@@ -4,7 +4,8 @@
 #   fingerprints  is given the goal with every answer taken out. It makes the challenge of each
 #                 problem, of each settle problem's negation and of each cut, as the challenge job
 #                 of a check does, and exports it. The SHA-256 of each export leaves as a job
-#                 output.
+#                 output. With the input `only` it keeps to the problems that input names, and
+#                 the report says so.
 #   build         is given the goal as it is, and builds every file in Proofs/ and Cuts/ inside a
 #                 sandbox with no network. It is the only job that runs answers, and all it is
 #                 believed for is which answer files did not build.
@@ -70,6 +71,11 @@ on:
         default: all
         type: choice
         options: [all, skip]
+      only:
+        description: Problems to keep to, as a JSON list of at most 500 problem identifiers. Then only the challenges of these problems, of their negations and of the goal's cuts that name one of them are made, and the report says so. Only with build skip, so never in a nightly check
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -86,6 +92,7 @@ env:
   EXTRA_CUTS: ${{ inputs.extra_cuts }}
   BUDGET: ${{ inputs.budget_seconds }}
   BUILD: ${{ inputs.build }}
+  ONLY: ${{ inputs.only }}
 
 jobs:
   fingerprints:
