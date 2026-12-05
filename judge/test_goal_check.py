@@ -335,6 +335,14 @@ said(N["not_building"] == ["Proofs/a.lean"] and N["not_reached"] == ["Cuts/c.lea
      "report:   a file the build job names in both lists did not build", "%s | %s" % (N["not_building"], N["not_reached"]))
 N = G.report(ENV, BOTH, done(not_reached=LIES + ["Proofs/a.lean"]))
 said(N["not_reached"] == ["Proofs/a.lean"] and N["not_building"] == [], "report:   only an answer file of the goal is listed as not reached, whatever the build job said", str(N["not_reached"]))
+# A split build says how much it covered; a build job that names a number of workers nobody could have had is not believed.
+N = G.report(ENV, BOTH, done(workers=2, not_reached=["Cuts/c.lean"]))
+said(N["plain_build"].get("coverage") == "incomplete" and N["plain_build"].get("unreached_files") == ["Cuts/c.lean"] and N["plain_build"].get("workers") == 2 and N["plain_build"].get("files") == 3,
+     "report:   a split build that did not reach a file calls its coverage incomplete and names the file", str(N["plain_build"]))
+N = G.report(ENV, BOTH, done(workers=2))
+said(N["plain_build"].get("coverage") == "complete" and N["plain_build"].get("unreached_files") == [], "report:   a split build that reached every file calls its coverage complete", str(N["plain_build"]))
+N = [G.report(ENV, BOTH, done(workers=w))["plain_build"] for w in (0, 5, True, "2", None)]
+said(all("workers" not in p and "coverage" not in p for p in N), "report:   a number of workers that no plan allows is not repeated", str(N[1]))
 N = G.report(env(BUILD="skip"), dict(BOTH, build="skipped"), done(not_reached=["Proofs/a.lean"]))
 said(N["not_reached"] == [] and N["plain_build"] == {"skipped": True}, "report:   a plain build left out lists nothing as not reached", str(N["not_reached"]))
 # ---- the report, when cuts were given ----
