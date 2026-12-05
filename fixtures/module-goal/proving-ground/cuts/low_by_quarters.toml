@@ -1,0 +1,4 @@
+id = "low_by_quarters"
+parent = "low"
+children = ["low_a", "low_b"]
+theorem = "Modular.low_by_quarters"

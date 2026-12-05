@@ -1,0 +1,7 @@
+id = "plain"
+kind = "prove"
+theorem = "Modular.plain"
+statement = "Modular.plain.Statement"
+level = "warm-up"
+places = 1
+uses = []

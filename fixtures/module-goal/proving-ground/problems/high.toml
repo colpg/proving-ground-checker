@@ -1,0 +1,8 @@
+id = "high"
+kind = "prove"
+theorem = "Modular.high"
+statement = "Modular.high.Statement"
+module = "Modular.Statements.halves"
+level = "warm-up"
+places = 1
+uses = []

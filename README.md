@@ -24,6 +24,24 @@ a time budget. It runs three jobs on three machines.
 | `answer` | The goal and the answer | Builds the answer inside a sandbox with no network, within the time budget, and exports it | The export, or the reason there is none |
 | `verdict` | The two exports, and nothing to build | Runs Lean's own judge, [`lake comparator --paranoid`](https://lean-lang.org/doc/reference/latest/ValidatingProofs/), on the two exports. It replays the proof through six checkers | `verdict.json`, and `verdict.jwt`, a token that vouches for it |
 
+**What a challenge imports.** A goal names its statements module in `proving-ground/goal.toml`, and
+a challenge imports it. A problem's manifest may name a `module` of its own: the statements module
+or a module below it, `Sorting.Statements.by_ranges` for a goal whose statements module is
+`Sorting.Statements`. That problem's challenge, and its negation's, then import that module and
+nothing else. A cut's challenge imports the module of its parent and the modules of its children,
+each once, the parent's first and then in the children's order. A `module` in a cut's own manifest
+is not read: a cut's challenge imports what declares its statements, and what the implication
+imports is the implication's to say.
+
+So statements that a cut brought into a goal can stand in a file of their own, which only the
+challenges of that cut and of its children import. A challenge that does not import the file is
+built without it, and its fingerprint cannot change with what the file holds. A goal with no
+`module` in any manifest gets the challenges it got before, byte for byte.
+
+A `module` that is no Lean name, or is not the statements module or below it, is a manifest that
+cannot be read: no challenge is written from it. A module that does not declare the problem's
+statement gives a challenge that does not build.
+
 **A cut that is in no manifest.** A cut of the goal's own is judged from its manifest,
 `proving-ground/cuts/<id>.toml`. A cut can also be judged that is in no file of the goal: one that
 was proposed from outside the goal's repository. For such a cut the workflow takes three more inputs: `cut_parent`, a
@@ -320,6 +338,17 @@ implication is `sorry`. Some attack the checker and not the mathematics:
   statements that import an answer of the goal, and a new child whose statement the statements do
   not declare must each be `statements_do_not_build`. The job `trial` runs some of them through
   the three commands of a check, as the check workflow calls them.
+- `fixtures/module-goal/` is a goal whose problems are stated in three modules: its statements
+  module, one below it, and one below that. Its honest answers must be accepted, and
+  `fixtures/module-corpus/` holds five files against it: an honest proof that imports more than its
+  challenge does, which must be accepted, and a definition of the module's brought under the same
+  name, a false statement claimed with `sorry`, a weaker statement, and an implication with a
+  hypothesis missing, which must each be refused for the reason the corpus names. The job `module`
+  also runs a goal check's fingerprints step on copies of that goal: the problems of the
+  statements module must have the same fingerprints when the modules below are not there, a
+  definition changed in a module must move the fingerprints of what rests on it and no other, and
+  a manifest whose `module` does not declare the statement, or is outside the statements module,
+  must fail the goal.
 
 The self-test judges every honest answer in the template, which must be accepted, and every corpus
 file. It does the same for a one-problem goal that needs Mathlib, in `fixtures/`. It runs the
@@ -408,7 +437,7 @@ Reasons for `failed`:
 | --- | --- |
 | `lean_release`, `lean_release_not_allowed` | The goal's `lean-toolchain` does not name a Lean release, or names one that is not in `lean-releases.json` |
 | `dependencies_refused` | A dependency is not on the allow-list, or the goal has a `lakefile.lean` |
-| `manifest_unreadable` | A manifest under `proving-ground/` cannot be read, or a challenge cannot be written from it |
+| `manifest_unreadable` | A manifest under `proving-ground/` cannot be read, or a challenge cannot be written from it. A problem's `module` that is not the goal's statements module or a module below it is such a manifest |
 | `no_problems` | The goal has no problem |
 | `only_names_no_problem` | The check was asked to keep to some problems, and one of the names is no problem of the goal at this commit |
 | `challenge_does_not_build` | At least one challenge does not build or cannot be exported. `failed_challenges` names up to twenty |
