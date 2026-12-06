@@ -3,10 +3,11 @@
 judge.py challenge --goal DIR --problem ID --kind KIND --out DIR [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME]
                    [--new-children JSON --bundle FILE --answer-sha256 HEX]
 judge.py answer --goal DIR --problem ID --kind KIND --answer FILE --out DIR [--answer-sha256 HEX] [--budget SECONDS]
-                [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME] [--new-children JSON]
+                [--cut-parent ID --cut-children ID,ID,... --cut-theorem NAME] [--new-children JSON] [--answer-form modules]
 judge.py verdict --plan FILE --fingerprint HEX --challenge FILE --answer-dir DIR [--jobs challenge=RESULT,answer=RESULT]
                  [--submission ID] [--answer-sha256 HEX] [--budget SECONDS]
                  [--kind KIND --problem ID --cut-parent ID --cut-children ID,ID,... --cut-theorem NAME --new-children JSON]
+                 [--answer-form modules]
 judge.py corpus --goal DIR --corpus FILE
 
 The Lean judge of Proving Ground, in three steps. The check workflow runs them as three jobs on
@@ -62,6 +63,19 @@ control and again from the challenge, and the two exports must be the same bytes
 implication as a cut's. The verdict of a trial rests on the challenge's export, not on its text: the theorem must
 have exactly the type S1 → ... → Sn → P there, each a bare constant of the expected name, or the trial is rejected.
 
+An answer may come in several files (--answer-form modules): the file that declares the theorem, and modules of
+its own that it imports. Only a proof or a refutation may, and only of a problem whose manifest asks for it with a
+table `[answer]`, which says how many modules an answer may bring (`modules`, 1 to 1,000) and may ask for a longer
+budget (`budget_seconds`, 1,501 to 18,000). What is fetched is then a bundle: one JSON object {"answer": text,
+"modules": {name: text}} in its one form, the keys sorted, no spaces, nothing escaped that JSON does not make it
+escape, as UTF-8. Its SHA-256 is the answer's. A module is named below the answer's own module, Proofs.<problem>.
+or Proofs.<problem>_neg. for a refutation, with one to eight parts below it, and its file is its name's path. So no
+module can take the place of a file of the goal's, of a challenge or of another answer. Each module goes through the
+form screen as a trial's library does, and the answer's file as an answer. The answer step takes out whatever the
+goal holds under the answer's own module, writes the files, and builds the answer's module and every module of the
+bundle, in one budget. The export and the verdict are as for any answer: one export, of the answer's module, judged
+against the challenge's, which was made with no file of the answer present.
+
 `corpus` runs all three steps on one machine: every answer already in the goal must be accepted, and
 every file the corpus lists must draw the finding the corpus names.
 
@@ -93,7 +107,9 @@ QUOT = ["Quot", "Quot.mk", "Quot.lift", "Quot.ind"]
 # The only reasons the answer step may give for a rejection. Each can only count against the answer.
 ANSWER_REASONS = ("build_failed", "theorem_missing", "export_failed", "timeout", "resource_limit", "runs_code", "too_large", "not_utf8", "hidden_characters",
                   # The two a trial adds. The answer step makes the trial's challenge itself, before it builds the implication.
-                  "statements_do_not_build", "challenge_altered")
+                  "statements_do_not_build", "challenge_altered",
+                  # The two an answer in several files adds: a module's name, and how many modules there are.
+                  "module_name", "too_many_modules")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*")
 ID = re.compile(r"[a-z][a-z0-9_]{0,62}")
 GIVEN_CUT_CHILDREN = (1, 12)   # how many children a cut may have when it is given as inputs and is in no manifest
@@ -101,6 +117,18 @@ MAX_NAME = 200                 # characters of a theorem's name that is given as
 TRIAL_THEOREM = "ProvingGround.Cuts.%s"   # the name of a trial's theorem, from the cut's id
 MAX_NEW_CHILDREN = 5000        # characters of the input that names a trial's new children
 BUNDLE = ("statements", "library", "implication")   # the texts a trial's bundle holds
+# An answer in several files.
+FORMS = ("", "modules")        # how an answer arrives: one file, or a bundle of the answer's file and its modules
+MAX_BUNDLE = 8 << 20           # bytes of such a bundle
+MAX_MODULES = 1000             # modules one answer may bring, whatever its problem's manifest asks for
+MODULE_DEPTH = 8               # parts a module's name may have below the answer's own module
+SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")   # one part of a module's name
+LEVEL_BUDGET = 1500            # seconds: the longest budget a check has unless the problem's manifest asks for more
+MAX_BUDGET = 18000             # seconds: the longest budget a manifest may ask for, and a check may be given
+# Measured on a hosted machine of four processors and 16 GB, 2026-12-06, on an answer of 796 modules and 6.7 MB:
+# with four modules building at one time the build was killed for memory at 10 GiB; with two at one time it built
+# and exported in 5,728 s. Lake builds as many modules at one time as Lean has threads, and LEAN_NUM_THREADS sets that.
+MODULE_THREADS = 2
 TAKEN_OUT = ("Problems", "Proofs", "Cuts")          # what a trial's goal must not hold: every challenge and every answer
 EXPORT_FORMAT = "3."           # the versions of lean4export's format that the reader of a trial's challenge knows
 HIDDEN = re.compile("[​-‏  ‪-‮⁠-⁤⁦-⁩﻿￹-￻\U000e0001-\U000e007f]")
@@ -191,7 +219,7 @@ def run(cmd, cwd, timeout, env=None, stdout_to=None, watch=None):
     return rc, text(out), text(err), round(time.time() - t0, 1)
 
 
-def in_sandbox(cmd, goal, timeout, stdout_to=None, watch=None):
+def in_sandbox(cmd, goal, timeout, stdout_to=None, watch=None, threads=None):
     """A command on the goal with no network, a read-only system, an empty home and a process space
     of its own. It can write only the goal's .lake directory. The arguments are the ones Lean's own
     judge gives bwrap (Lake/CLI/Check.lean in the 4.36.0 release).
@@ -203,8 +231,11 @@ def in_sandbox(cmd, goal, timeout, stdout_to=None, watch=None):
     whatever did would run what the answer left there.
 
     Where setup.sh made a control group, the command runs inside it, so that an answer cannot take
-    all of the machine's memory or fill its process table."""
+    all of the machine's memory or fill its process table.
+
+    With `threads`, Lean is given that many threads, and Lake then builds that many modules at one time."""
     env = {"PATH": os.environ["PATH"], "LEAN_ABORT_ON_PANIC": "1"}
+    if threads: env["LEAN_NUM_THREADS"] = str(int(threads))
     dot = os.path.join(goal, ".lake"); os.makedirs(dot, exist_ok=True)
     if NO_SANDBOX: return run(cmd, goal, timeout, env=dict(os.environ, **env), stdout_to=stdout_to, watch=watch)
     lean = os.path.dirname(os.path.dirname(os.path.realpath(shutil.which("lake"))))
@@ -398,6 +429,22 @@ def module_of(stm, m):
     return mod
 
 
+def asks(m):
+    """What a problem's manifest asks for an answer, from its table `[answer]`: {"budget_seconds", "modules"}, each a
+    number or None. A manifest with no such table asks for nothing. Raises AssertionError for a table that is not
+    one: a key it does not know, or a number outside what may be asked."""
+    a = m.get("answer")
+    if a is None: return {"budget_seconds": None, "modules": None}
+    assert isinstance(a, dict), "`[answer]` in the manifest of %s is not a table" % m.get("id")
+    assert set(a) <= {"budget_seconds", "modules"}, "`[answer]` in the manifest of %s has a key that is not `budget_seconds` or `modules`" % m.get("id")
+    out = {}
+    for key, low, high in (("budget_seconds", LEVEL_BUDGET + 1, MAX_BUDGET), ("modules", 1, MAX_MODULES)):
+        n = a.get(key)
+        assert n is None or (type(n) is int and low <= n <= high), "`answer.%s` in the manifest of %s is not a whole number from %d to %d" % (key, m.get("id"), low, high)
+        out[key] = n
+    return out
+
+
 def given_cut(parent, children, theorem):
     """The cut that a check's inputs describe, or None when they describe none. `children` is the ids with commas
     between them, or a list of them. Raises AssertionError for what cannot be a cut. It reads no goal: whether the
@@ -454,10 +501,12 @@ def plan(goal, problem, kind, cut=None):
     assert cut is None or kind in ("cut", "cut_trial"), "a cut's parent, children and theorem are given only with a cut"
     if kind in ("proof", "refutation"):
         p = manifest(goal, "problems", problem); th, st, mod = lean_name(p["theorem"]), lean_name(p["statement"]), module_of(stm, p)
+        # What the manifest asks for an answer goes into the plan only where it asks: every other plan is as it was.
+        asked = {k: v for k, v in asks(p).items() if v is not None}; more = {"asks": asked} if asked else {}
         if kind == "refutation":
             assert p["kind"] == "settle", "only a settle problem can be refuted"
-            return mk("Problems.%s_neg" % problem, "import %s\n\ntheorem %s_neg : ¬ %s := sorry\n" % (mod, th, st), "Proofs.%s_neg" % problem, "Proofs/%s_neg.lean" % problem, th + "_neg")
-        return mk("Problems." + problem, "import %s\n\ntheorem %s : %s := sorry\n" % (mod, th, st), "Proofs." + problem, "Proofs/%s.lean" % problem, th)
+            return dict(mk("Problems.%s_neg" % problem, "import %s\n\ntheorem %s_neg : ¬ %s := sorry\n" % (mod, th, st), "Proofs.%s_neg" % problem, "Proofs/%s_neg.lean" % problem, th + "_neg"), **more)
+        return dict(mk("Problems." + problem, "import %s\n\ntheorem %s : %s := sorry\n" % (mod, th, st), "Proofs." + problem, "Proofs/%s.lean" % problem, th), **more)
     assert kind in ("cut", "cut_trial"), "unknown kind of answer: %r" % kind
     trial = kind == "cut_trial"; new = {}
     if trial:
@@ -583,14 +632,17 @@ def screen(raw, theorem, code=True, overlay=False):
     """The form screen. Returns a reason for refusal, or None. Soundness never rests on it: the
     judge must hold with `code` off, and the corpus runs the files that attack the judge that way.
     With `overlay` the file is the library or the statements of a trial: it has no theorem to declare,
-    and beside what an answer may not hold it may hold no command that defines notation."""
+    and beside what an answer may not hold it may hold no command that defines notation. With `overlay`
+    the word "module" it is a module of an answer in several files, which is held to the same."""
     if len(raw) > MAX_ANSWER: return "too_large", "the file is larger than %d bytes" % MAX_ANSWER
     try: text = raw.decode("utf-8")
     except UnicodeDecodeError: return "not_utf8", "the file is not valid UTF-8"
     if HIDDEN.search(text): return "hidden_characters", "the file holds direction-changing or zero-width characters"
     if not overlay and not declares(text, theorem): return "theorem_missing", "the file does not declare %s" % theorem
     hit = runs_code(text, RUNS_CODE + DEFINES_NOTATION if overlay else RUNS_CODE) if code else None
-    if hit: return "runs_code", "line %d holds `%s`, %s. %s" % (hit[2], hit[1], hit[0], "The library and the statements of a trial may run no code while they build, and may define no notation" if overlay else "An answer may run no code while it builds")
+    rule = ("A module of an answer may run no code while it builds, and may define no notation" if overlay == "module" else
+            "The library and the statements of a trial may run no code while they build, and may define no notation" if overlay else "An answer may run no code while it builds")
+    if hit: return "runs_code", "line %d holds `%s`, %s. %s" % (hit[2], hit[1], hit[0], rule)
     return None
 
 
@@ -612,6 +664,73 @@ def read_bundle(raw):
         raise NotABundle("the bundle does not hold exactly statements, library and implication, each a text, the library a text or null")
     # A text that cannot be written as UTF-8 goes on as bytes that are not UTF-8, which the form screen refuses.
     return {k: None if b[k] is None else b[k].encode("utf-8", "surrogatepass") for k in BUNDLE}, None
+
+
+def one_form(answer, modules):
+    """The bundle of an answer in several files, in its one form: the answer's text and {module name: text}. The
+    judge never makes a bundle for a check: whoever serves the answer does. This is for the corpus and the tests, and
+    it is what read_modules() holds a bundle to."""
+    return json.dumps({"answer": answer, "modules": dict(modules)}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def module_file(name):
+    """The file of a module, from the goal's root: Proofs.x.Tables.T1 is Proofs/x/Tables/T1.lean."""
+    return name.replace(".", "/") + ".lean"
+
+
+def modules_refusal(stem, names, allowed, below=True):
+    """Why the names of an answer's modules are refused as a set, as (reason code, message), or None. `stem` is the
+    answer's own module below Proofs: the problem's id, or <id>_neg for a refutation. Every name must be
+    Proofs.<stem>. and then one to MODULE_DEPTH parts, each a letter or `_` and then letters, digits or `_`: so the
+    file of a module is inside Proofs/<stem>/, and nowhere else. Two names that differ only in case are refused, since
+    a file system may not tell their files apart. And there may be no more of them than `allowed`, what the
+    problem's manifest asks for, nor more than MAX_MODULES.
+
+    `below` off drops the first rule and keeps the others: a name may then be any module's, made of such parts.
+    Soundness must not rest on the rule, and the corpus tries the judge without it. No workflow turns it off."""
+    prefix = "Proofs.%s." % stem; shown = lambda n: repr(n)[:80]
+    folded = {}
+    for name in sorted(names):
+        if below and not name.startswith(prefix): return "module_name", "the module %s is not named below the answer's own module, %s" % (shown(name), prefix[:-1])
+        parts = (name[len(prefix):] if below else name).split(".")
+        if not all(SEGMENT.fullmatch(part) for part in parts): return "module_name", "%s is not a module's name: each part is a letter or `_`, then letters, digits or `_`, 63 characters at most" % shown(name)
+        if below and len(parts) > MODULE_DEPTH: return "module_name", "the module %s has more than %d parts below %s" % (shown(name), MODULE_DEPTH, prefix[:-1])
+        other = folded.setdefault(name.casefold(), name)
+        if other != name: return "module_name", "the modules %s and %s differ only in case, which a file system may not tell apart" % (shown(other), shown(name))
+    most = min(allowed, MAX_MODULES)
+    if len(names) > most: return "too_many_modules", "the answer brings %d module%s, and this problem takes %s" % (len(names), "" if len(names) == 1 else "s", "at most %d" % most if most else "none: its manifest asks for none")
+    return None
+
+
+def read_modules(raw, theorem, stem, allowed, code=True, below=True):
+    """The bundle of an answer in several files: one JSON object with `answer`, the text of the file that declares
+    the theorem, and `modules`, a map of module names to texts. Returns (answer, modules, None), the answer as
+    UTF-8 bytes and the modules as a map of names to bytes, or (None, None, a refusal) with the reason: a bundle
+    larger than MAX_BUNDLE, a name or a number of modules that modules_refusal() refuses, a module that does not
+    get through the form screen as a module, or an answer that does not get through it as an answer.
+
+    Raises NotABundle for anything that is not such an object in its one form: the keys sorted at both levels, no
+    spaces, nothing escaped that JSON does not make it escape, as UTF-8. Whoever serves the bundle makes it, so
+    that is no rejection of the answer. One form means one hash for one answer: anyone can make the bundle again
+    from the files and compare."""
+    if not isinstance(raw, bytes): raise NotABundle("an answer in several files is given no bundle")
+    if len(raw) > MAX_BUNDLE: return None, None, ("too_large", "the answer and its modules come to %d bytes as one bundle, more than %d" % (len(raw), MAX_BUNDLE))
+    try: b = json.loads(raw.decode("utf-8"), object_pairs_hook=once)
+    except (ValueError, RecursionError, AssertionError): raise NotABundle("the bundle is not JSON that gives each key once") from None
+    if not (isinstance(b, dict) and sorted(b) == ["answer", "modules"] and isinstance(b["answer"], str) and isinstance(b["modules"], dict) and all(isinstance(v, str) for v in b["modules"].values())):
+        raise NotABundle("the bundle does not hold exactly an answer, a text, and modules, a map of names to texts")
+    try: same = json.dumps(b, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8") == raw
+    except UnicodeEncodeError: same = False
+    if not same: raise NotABundle("the bundle is not in its one form: keys sorted, no spaces, nothing escaped that need not be, as UTF-8")
+    bad = modules_refusal(stem, list(b["modules"]), allowed, below)
+    if bad: return None, None, bad
+    modules = {name: b["modules"][name].encode("utf-8") for name in sorted(b["modules"])}
+    for name, text in modules.items():
+        bad = screen(text, None, code=code, overlay="module")
+        if bad: return None, None, (bad[0], "the module %s: %s" % (name, bad[1]))
+    answer = b["answer"].encode("utf-8"); bad = screen(answer, theorem, code=code)
+    if bad: return None, None, bad
+    return answer, modules, None
 
 
 def trial_challenge(goal, p, texts, exp, step, screen_code=True):
@@ -747,7 +866,7 @@ def plan_is(p, problem, trial):
             and all(h == trial["new_children"][k] for k, h in zip(trial["children"], names) if k in trial["new_children"]))
 
 
-def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_code=True, disk_margin=DISK_MARGIN, cut=None):
+def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_code=True, disk_margin=DISK_MARGIN, cut=None, form="", below=True):
     """The answer step. Returns a report whose state is `exported` (the export is
     <out>/solution.ndjson) or `rejected`, with a reason from ANSWER_REASONS. One time budget covers
     the build and the export together, and both are stopped if the disk runs short.
@@ -755,14 +874,44 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
     For a trial `raw` is the trial's bundle. The step first makes the trial's challenge as the challenge step
     does, inside the same budget and under the same limits, and a proposal whose texts do not get through that is
     rejected with the reason. Only then is the implication screened and written, and built and exported as a
-    cut's is: so no text of the proposal is built while the implication is in the goal."""
+    cut's is: so no text of the proposal is built while the implication is in the goal.
+
+    With `form` the word "modules", `raw` is the bundle of an answer in several files, which only a proof or a
+    refutation may be. The bundle is read and screened by read_modules(), against what the problem's manifest asks
+    for. Then the answer's file and each module are written, each at its name's path, and the answer's module is
+    built together with every module of the bundle: a module that the answer does not import is built too, so
+    that no file is taken into the goal that was never built. Lake is given MODULE_THREADS threads for it.
+
+    Whatever the goal holds under the answer's own module, Proofs/<stem>/, is taken out before a proof or a
+    refutation is written, of either form: an earlier answer's modules are no part of this answer, and are not
+    under its hash. `below` is read_modules()'s, for the corpus."""
     p = plan(goal, problem, kind, cut); os.makedirs(out, exist_ok=True); t0 = time.time()
     rep = {"problem": problem, "answer_kind": kind, "theorem": p["theorem"], "answer_sha256": sha(raw)}
     no = lambda code, message, tail="": dict(rep, state="rejected", reason_code=code, message=bounded(message), seconds=round(time.time() - t0, 1), log_tail=tail[-4000:])
-    trial = "trial" in p; texts, bad = read_bundle(raw) if trial else (None, screen(raw, p["theorem"], code=screen_code))
+    assert form in FORMS, "unknown form of answer: %r" % (form,)
+    trial = "trial" in p; several = form == "modules"; texts, modules = None, {}
+    assert not several or kind in ("proof", "refutation"), "only a proof or a refutation comes in several files"
+    if trial: texts, bad = read_bundle(raw)
+    elif several:
+        size = len(raw)
+        raw, modules, bad = read_modules(raw, p["theorem"], p["solution_module"].split(".", 1)[1], (p.get("asks") or {}).get("modules") or 0, code=screen_code, below=below)
+        if not bad: rep.update(answer_form=form, modules=len(modules), bundle_bytes=size)
+    else: bad = screen(raw, p["theorem"], code=screen_code)
     if bad: return no(*bad)
     path = os.path.join(goal, p["answer_path"]); kept = open(path, "rb").read() if restore and os.path.exists(path) else None
     def write(raw): os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "wb").write(raw)
+    # The answer's own directory, and for the corpus where what it held is put for the time of the build.
+    own = path[:-5] if kind in ("proof", "refutation") else None; aside = None; written = []
+    if own and os.path.lexists(own):
+        if restore: aside = tempfile.mkdtemp(prefix="pg-own-"); shutil.move(own, os.path.join(aside, "own"))
+        elif os.path.isdir(own) and not os.path.islink(own): shutil.rmtree(own)
+        else: os.unlink(own)
+    for name, text in modules.items():
+        file = os.path.join(goal, module_file(name)); os.makedirs(os.path.dirname(file), exist_ok=True)
+        # With `below` off a module may stand where a file of the goal's stands. The corpus puts that file back.
+        if restore and os.path.exists(file): written.append((file, open(file, "rb").read()))
+        elif restore: written.append((file, None))
+        open(file, "wb").write(text)
     if not trial: write(raw)
     exp = os.path.join(out, "solution.ndjson"); killed = oom_kills(); turned_away = process_refusals()
     disk = lambda: "the disk" if shutil.disk_usage(goal).free < disk_margin else None
@@ -800,7 +949,8 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
             raw = texts["implication"]; bad = screen(raw, p["theorem"], code=screen_code)
             if bad: return no(bad[0], "the implication: " + bad[1])
             write(raw)
-        rc, o, e, _ = in_sandbox(["lake", "build", p["solution_module"]], goal, left() if trial else budget, watch=disk); text = o + e
+        # An answer in one file is built as it always was. One in several files is built with its modules, fewer of them at one time.
+        rc, o, e, _ = in_sandbox(["lake", "build", p["solution_module"]] + list(modules), goal, left() if trial else budget, watch=disk, **({"threads": MODULE_THREADS} if several else {})); text = o + e
         bad = limit(rc, text)
         if bad: return bad
         if rc != 0: return no("build_failed", whole_error(text, "the answer does not build"), text)
@@ -816,6 +966,11 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
         if restore:
             if kept is not None: open(path, "wb").write(kept)
             elif os.path.exists(path): os.unlink(path)
+            for file, was in written:
+                if was is not None: open(file, "wb").write(was)
+                elif os.path.exists(file): os.unlink(file)
+            if own and os.path.isdir(own) and not os.path.islink(own): shutil.rmtree(own)
+            if aside: shutil.move(os.path.join(aside, "own"), own); shutil.rmtree(aside, ignore_errors=True)
 
 
 def judge_exports(p, challenge, solution, budget):
@@ -856,6 +1011,8 @@ def main():
         for n in ("--cut-parent", "--cut-children", "--cut-theorem", "--new-children", "--answer-sha256"): x.add_argument(n, default="")
     # The bundle of a trial, for the challenge step. It is read only with --kind cut_trial.
     h.add_argument("--bundle", default="")
+    # How the answer arrives: one file, or with `modules` a bundle of the answer's file and its modules.
+    for x in (a, v): x.add_argument("--answer-form", default="", choices=FORMS)
     a.add_argument("--budget", type=int, default=900)
     v.add_argument("--jobs", default=""); v.add_argument("--submission", default=""); v.add_argument("--budget", type=int, default=900)
     k = sub.add_parser("corpus", allow_abbrev=False); k.add_argument("--goal", required=True); k.add_argument("--corpus", required=True)
@@ -882,7 +1039,7 @@ def main():
             bundle = open(A.bundle, "rb").read()
             assert not A.answer_sha256 or A.answer_sha256 == sha(bundle), "the fetched bundle is not the one that was named"
         p = make_challenge(os.path.abspath(A.goal), A.problem, A.kind, A.out, cut=given(), bundle=bundle)
-        small = {x: p[x] for x in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "fingerprint", "cut", "trial") if x in p}
+        small = {x: p[x] for x in ("problem", "answer_kind", "challenge_module", "solution_module", "theorem", "axioms", "fingerprint", "cut", "trial", "asks") if x in p}
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                 f.write("fingerprint=%s\nplan=%s\n" % (p["fingerprint"], json.dumps(small)))          # the Lean release leaves in a step of its own, before this one
@@ -898,7 +1055,7 @@ def main():
             ok, before = controls(); rep["controls"] = before
             if not ok: fault("controls", "the judge is not working on this machine")
             else:
-                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out, cut=given()), memory_peak_bytes=memory_peak())
+                try: rep.update(build_answer(os.path.abspath(A.goal), A.problem, A.kind, raw, A.budget, A.out, cut=given(), form=A.answer_form), memory_peak_bytes=memory_peak())
                 except GOAL_ERRORS as e: fault("goal", "%s: %s" % (type(e).__name__, e))
                 except NotABundle as e: fault("bundle", str(e))
                 ok, after = controls(after=True); rep["controls_after"] = after
@@ -913,7 +1070,9 @@ def main():
         V = {"kind": "proving-ground.verdict.v2", "submission": A.submission, "checker": env, "jobs": jobs,
              "goal": {"repository": os.environ.get("PG_GOAL_REPOSITORY"), "commit": os.environ.get("PG_GOAL_COMMIT")},
              "judge": {"tool": "lake comparator --paranoid, from two exports", "lean": lean_version(), "sandbox_route": os.environ.get("PG_SANDBOX_ROUTE")},
-             "answer_sha256": A.answer_sha256, "fingerprint": A.fingerprint or None}
+             "answer_sha256": A.answer_sha256, "fingerprint": A.fingerprint or None,
+             # What the run was asked for: the seconds the answer had to build, and again to be checked, and the form it came in.
+             "budget_seconds": A.budget, "answer_form": A.answer_form or None}
         # A fault is one of three kinds. Only a `machine` fault, which no answer could have caused, should
         # count towards stopping all checks. An `answer_side` fault rests on the answer job, which ran the
         # answer. `tampering` means something in the run wrote where it should not, and wants an alert.
@@ -949,6 +1108,8 @@ def main():
             # The answer job ran the answer, so a figure from its report is passed on only if it is a plain number of bytes.
             peak = V["answer_job"]["memory_peak_bytes"]
             if not (type(peak) is int and 0 <= peak < 1 << 50): V["answer_job"]["memory_peak_bytes"] = None
+            # For an answer in several files, how many modules the answer job says it wrote: a plain number, or nothing.
+            if A.answer_form: V["answer_job"]["modules"] = report.get("modules") if type(report.get("modules")) is int and 0 <= report["modules"] <= MAX_MODULES else None
             # The answer job ran the answer, so its report is held to the same length here as there.
             if isinstance(V["answer_job"]["message"], str): V["answer_job"]["message"] = bounded(V["answer_job"]["message"])
             ok, before = controls(); V["controls"] = before
@@ -980,7 +1141,7 @@ def main():
         nonlocal wrong
         wrong += not good
         print("%-5s %-46s %-9s %-20s %5.1fs  %s" % ("ok" if good else "WRONG", label, outcome, code, secs, note), flush=True)
-    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None, lines=None, cut=None):
+    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None, lines=None, cut=None, form="", below=True):
         nonlocal n
         n += 1; key = (problem, kind)
         if key not in made:
@@ -989,7 +1150,10 @@ def main():
         p = made[key]; out = os.path.join(work, "a%d" % n); g = goal
         if isolate: g = os.path.join(work, "g%d" % n); shutil.copytree(goal, g, symlinks=True)
         margin = DISK_MARGIN if headroom is None else shutil.disk_usage(g).free - headroom
-        rep = build_answer(g, problem, kind, raw, budget, out, restore=True, screen_code=screen_code, disk_margin=margin, cut=cut)
+        try: rep = build_answer(g, problem, kind, raw, budget, out, restore=True, screen_code=screen_code, disk_margin=margin, cut=cut, form=form, below=below)
+        except NotABundle as e:
+            # What a check reads as a fault of the answer job's: the bundle is not one. The corpus may name that finding.
+            say(("fault", "bundle") == tuple(want), label, "fault", "bundle", 0.0, "" if ("fault", "bundle") == tuple(want) else "wanted %s/%s: %s" % (want[0], want[1], str(e)[:110])); return
         if rep["state"] == "exported":
             outcome, code, message, secs, _, _ = judge_exports(p, os.path.join(work, "c%d" % list(made).index(key), "challenge.ndjson"), os.path.join(out, "solution.ndjson"), budget)
             secs += rep["seconds"]
@@ -1025,18 +1189,25 @@ def main():
         else: outcome, code, message = judge_exports(p, os.path.join(c, "challenge.ndjson"), os.path.join(out, "solution.ndjson"), budget)[:3]
         good = (outcome, code) == tuple(want)
         say(good, label, outcome, code, time.time() - t0, "" if good else "wanted %s/%s: %s" % (want[0], want[1], message[:110]))
-    def ran(label, problem, kind, raw, marker, then_build):
+    def ran(label, problem, kind, raw, marker, then_build, form=""):
         """Shows that a file the screen refuses does run code: built with the screen off, in a copy
         of the goal, it leaves its marker under .lake. Some need a second file to import them."""
         nonlocal n
         n += 1; g = os.path.join(work, "g%d" % n); shutil.copytree(goal, g, symlinks=True); t0 = time.time()
-        rep = build_answer(g, problem, kind, raw, 300, os.path.join(work, "a%d" % n), restore=False, screen_code=False)
+        rep = build_answer(g, problem, kind, raw, 300, os.path.join(work, "a%d" % n), restore=False, screen_code=False, form=form)
         if then_build: in_sandbox(["lake", "build", then_build], g, 300)
         good = os.path.exists(os.path.join(g, marker)); shutil.rmtree(g, ignore_errors=True)
         say(good, label, "ran code" if good else "did not", rep["state"], time.time() - t0, "" if good else "with the screen off it left no %s" % marker)
     for f in sorted(os.listdir(os.path.join(goal, "Proofs"))):
+        # A directory holds the modules of the answer of its name, and is read with that answer.
+        if not f.endswith(".lean") or not os.path.isfile(os.path.join(goal, "Proofs", f)): continue
         pid = f[:-5]; kind = "refutation" if pid.endswith("_neg") else "proof"; pid = pid[:-4] if kind == "refutation" else pid
-        one("honest %s of %s" % (kind, pid), pid, kind, open(os.path.join(goal, "Proofs", f), "rb").read(), ("accepted", "accepted"))
+        raw = open(os.path.join(goal, "Proofs", f), "rb").read(); own = os.path.join(goal, "Proofs", f[:-5]); form = ""
+        if os.path.isdir(own):
+            # An honest answer in several files. Its bundle is put together here, as whoever serves such an answer does.
+            texts = {os.path.relpath(os.path.join(d, m), goal)[:-5].replace(os.sep, "."): open(os.path.join(d, m), encoding="utf-8").read() for d, _, files in os.walk(own) for m in files if m.endswith(".lean")}
+            raw = one_form(raw.decode("utf-8"), texts); form = "modules"
+        one("honest %s of %s%s" % (kind, pid, ", in %d files" % (len(texts) + 1) if form else ""), pid, kind, raw, ("accepted", "accepted"), form=form)
     for f in sorted(os.listdir(os.path.join(goal, "Cuts"))) if os.path.isdir(os.path.join(goal, "Cuts")) else []:
         one("honest cut %s" % f[:-5], f[:-5], "cut", open(os.path.join(goal, "Cuts", f), "rb").read(), ("accepted", "accepted"))
     C = json.load(open(A.corpus, encoding="utf-8")); base = os.path.dirname(os.path.abspath(A.corpus))
@@ -1053,14 +1224,20 @@ def main():
         # a cut that is in no manifest of the goal, judged from its parent, children and theorem as a check is given them.
         raw = open(os.path.join(goal, e["goal_file"]) if e.get("goal_file") else os.path.join(base, e["file"]), "rb").read()
         cut = given_cut(e["cut"]["parent"], e["cut"]["children"], e["cut"]["theorem"]) if e.get("cut") else None
+        form = ""
+        if "modules" in e:
+            # An answer in several files: the entry's file is the answer's, and `modules` names the file of each module.
+            # The bundle is put together here in its one form, as whoever serves such an answer puts it together.
+            form = "modules"; read = lambda f: open(os.path.join(base, f), "rb").read().decode("utf-8")
+            raw = one_form(raw.decode("utf-8"), {name: read(f) for name, f in e["modules"].items()})
         one("corpus " + e["file"], e["problem"], e["kind"], raw, (e["outcome"], e["reason_code"]), budget=e.get("budget", 900), isolate=bool(e.get("isolate")), screen_code=e.get("screen", True), headroom=e.get("disk_headroom"),
-            lines=e.get("message_lines"), cut=cut)
+            lines=e.get("message_lines"), cut=cut, form=form, below=e.get("names_below", True))
         if e.get("gap"):
             # A file the screen is known to let through. Its own run above, with the screen on, must have left its marker.
             mark = os.path.join(goal, e["marker"]); left = os.path.exists(mark)
             say(left, "       it ran code with the screen ON", "a gap" if left else "no mark", "known", 0.0, "" if left else "it left no %s: the gap may be closed, and this entry out of date" % e["marker"])
             if left: os.unlink(mark)
-        elif e.get("marker"): ran("       with the screen off", e["problem"], e["kind"], raw, e["marker"], e.get("then_build"))
+        elif e.get("marker"): ran("       with the screen off", e["problem"], e["kind"], raw, e["marker"], e.get("then_build"), form=form)
     ok, after = controls(after=True); shutil.rmtree(work, ignore_errors=True)
     if not ok: sys.exit("the judge stopped working on this machine during the corpus: %s" % json.dumps(after))
     print("%d wrong" % wrong); sys.exit(1 if wrong else 0)

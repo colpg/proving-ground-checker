@@ -29,6 +29,15 @@
 # verdict job reads the type of the trial's theorem from the challenge's export, and a trial whose
 # theorem does not have exactly the expected type there is rejected.
 #
+# An answer may come in several files (answer_form modules): the file that declares the theorem, and
+# modules of its own that it imports, for a problem whose manifest asks for that. What is fetched is
+# then a bundle of them all, and its hash is the answer's. Only the answer job is given it. That job
+# reads it, writes each file at its name's path, which is always below the answer's own module, and
+# builds them. The challenge job and the verdict job do what they do for any answer.
+#
+# A budget above 1500 seconds, up to 18000, is for an answer to a problem whose manifest asks for it.
+# The answer job and the verdict job then get a time limit that holds such a budget.
+#
 # Started only by workflow_dispatch, never by a pull request, so the workflow and the judge that
 # run are those of the ref it was dispatched on. Every input is an identifier, a hash, an address
 # or a number. Each is matched against a pattern before it is used, and none is ever interpolated
@@ -37,7 +46,9 @@
 #
 # No job holds a secret, and the token can only read this repository. Every action is pinned by
 # its full commit hash. Each job's time limit is above the sum of the limits inside it, so that an
-# answer cannot run a job into its limit and turn a rejection into a fault.
+# answer cannot run a job into its limit and turn a rejection into a fault. With a budget of up to
+# 1500 seconds that is 60 minutes. With a longer one it is 350: the budget's 300 at most, the steps
+# before it, the controls, and the files handed on. A hosted machine ends a job at 360.
 name: check
 run-name: check ${{ inputs.submission }}
 
@@ -86,17 +97,22 @@ on:
         default: ""
         type: string
       answer_url:
-        description: Where to fetch the answer, an https address on an allowed host. For a trial, the bundle
+        description: Where to fetch the answer, an https address on an allowed host. For a trial, and for an answer in several files, the bundle
         required: true
         type: string
       answer_sha256:
-        description: The SHA-256 of the answer, 64 hex digits. For a trial, of the bundle
+        description: The SHA-256 of the answer, 64 hex digits. For a trial, and for an answer in several files, of the bundle
         required: true
         type: string
       budget_seconds:
-        description: Seconds the answer may take to build, and again to be checked (60 to 1500)
+        description: Seconds the answer may take to build, and again to be checked (60 to 1500, or up to 18000 where the problem's manifest asks for it)
         required: false
         default: "900"
+        type: string
+      answer_form:
+        description: Empty for an answer in one file. `modules` for a proof or a refutation in several files, fetched as one bundle, {"answer":"<text>","modules":{"Proofs.<problem>.<Name>":"<text>"}}
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -119,6 +135,7 @@ env:
   ANSWER_URL: ${{ inputs.answer_url }}
   ANSWER_SHA256: ${{ inputs.answer_sha256 }}
   BUDGET: ${{ inputs.budget_seconds }}
+  ANSWER_FORM: ${{ inputs.answer_form }}
 
 jobs:
   challenge:
@@ -152,11 +169,14 @@ jobs:
         run: echo "toolchain=$(tr -d '[:space:]' < goal/lean-toolchain)" >> "$GITHUB_OUTPUT"
       - name: Fetch the bundle of a trial
         # A trial's challenge imports the statements its proposal brings. No other challenge is given anything
-        # but the goal.
+        # but the goal. The step is the answer job's, line for line; a trial never comes in several files.
         if: ${{ inputs.answer_kind == 'cut_trial' }}
         run: |
           set -euo pipefail
-          curl -sSf --proto '=https' --max-redirs 0 --max-filesize 262144 --max-time 60 "$ANSWER_URL" -o "$RUNNER_TEMP/bundle.json"
+          # One file of an answer is 256 KiB at most. A bundle of an answer's file and its modules is 8 MiB at most.
+          limit=262144; seconds=60
+          if [ "$ANSWER_FORM" = modules ]; then limit=8388608; seconds=300; fi
+          curl -sSf --proto '=https' --max-redirs 0 --max-filesize "$limit" --max-time "$seconds" "$ANSWER_URL" -o "$RUNNER_TEMP/bundle.json"
           sha256sum "$RUNNER_TEMP/bundle.json"
       - name: Build the challenge and export it
         id: make
@@ -171,7 +191,7 @@ jobs:
 
   answer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ fromJSON(inputs.budget_seconds) > 1500 && 350 || 60 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -187,6 +207,10 @@ jobs:
         run: rm -rf goal/Problems goal/Proofs goal/Cuts
       - name: Install the goal's Lean release and let the sandbox start
         timeout-minutes: 8
+        env:
+          # The memory an answer's build may hold. An answer in several files is given more of the machine's 16 GB:
+          # at 10G the build of one of 796 modules was killed for memory, and at 13G it was not (2026-12-06).
+          PG_MEMORY_MAX: ${{ inputs.answer_form == 'modules' && '13G' || '10G' }}
         run: bash judge/setup.sh goal
       - name: Check the goal's dependencies against the allow-list, then bring them in with their build cache
         timeout-minutes: 15
@@ -194,13 +218,16 @@ jobs:
       - name: Fetch the answer
         run: |
           set -euo pipefail
-          curl -sSf --proto '=https' --max-redirs 0 --max-filesize 262144 --max-time 60 "$ANSWER_URL" -o "$RUNNER_TEMP/answer.lean"
+          # One file of an answer is 256 KiB at most. A bundle of an answer's file and its modules is 8 MiB at most.
+          limit=262144; seconds=60
+          if [ "$ANSWER_FORM" = modules ]; then limit=8388608; seconds=300; fi
+          curl -sSf --proto '=https' --max-redirs 0 --max-filesize "$limit" --max-time "$seconds" "$ANSWER_URL" -o "$RUNNER_TEMP/answer.lean"
           sha256sum "$RUNNER_TEMP/answer.lean"
       - name: Run the controls, build the answer in the sandbox, export it, run a control again
         run: |
           python3 judge/judge.py answer --goal goal --problem "$PROBLEM" --kind "$ANSWER_KIND" \
             --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" \
-            --answer "$RUNNER_TEMP/answer.lean" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" --out "$RUNNER_TEMP/answer"
+            --answer "$RUNNER_TEMP/answer.lean" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" --answer-form "$ANSWER_FORM" --out "$RUNNER_TEMP/answer"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: answer
@@ -212,7 +239,7 @@ jobs:
     needs: [challenge, answer]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ fromJSON(inputs.budget_seconds) > 1500 && 350 || 60 }}
     # The only job that may ask GitHub for an identity token.
     permissions:
       contents: read
@@ -259,7 +286,7 @@ jobs:
           python3 judge/judge.py verdict --plan "$RUNNER_TEMP/plan.json" --fingerprint "$FINGERPRINT" \
             --challenge "$RUNNER_TEMP/challenge/challenge.ndjson" --answer-dir "$RUNNER_TEMP/answer" \
             --jobs "$JOBS" --submission "$SUBMISSION" --answer-sha256 "$ANSWER_SHA256" --budget "$BUDGET" \
-            --kind "$ANSWER_KIND" --problem "$PROBLEM" \
+            --kind "$ANSWER_KIND" --problem "$PROBLEM" --answer-form "$ANSWER_FORM" \
             --cut-parent "$CUT_PARENT" --cut-children "$CUT_CHILDREN" --cut-theorem "$CUT_THEOREM" --new-children "$NEW_CHILDREN" > verdict.json
           python3 -c "import json; v = json.load(open('verdict.json')); print(v['outcome'], v['reason_code'], '|', v.get('message', ''))"
       - name: Ask GitHub for a token bound to this verdict

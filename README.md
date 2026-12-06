@@ -13,7 +13,8 @@ is the judge itself and its self-test, which runs on every push.
 A **goal** is a public Lean 4 repository laid out like the
 [goal template](https://github.com/colpg/proving-ground-goal-template). Each **problem** is
 one formal statement, named in the goal's library. An **answer** is a Lean file: a proof, a
-refutation, or the implication of a cut.
+refutation, or the implication of a cut. A proof or a refutation may also come in several files,
+where the problem's manifest allows it.
 
 The `check` workflow is given a goal, a commit, a problem, the address and hash of an answer, and
 a time budget. It runs three jobs on three machines.
@@ -135,6 +136,56 @@ name, a theorem's name other than `ProvingGround.Cuts.<problem>`, a key given tw
 `new_children` beside any other kind of answer. Refused once the goal is read, as a fault
 `challenge_job`: a new child under the identifier of a problem of the goal.
 
+**An answer in several files.** A proof or a refutation can come as the file that declares the
+theorem together with modules of its own, which that file imports. A check is then given one more
+input, `answer_form: modules`, and what it fetches as the answer is a bundle: one JSON object,
+`{"answer": "<Lean>", "modules": {"<module's name>": "<Lean>", ...}}`. A cut and a trial come in
+one file, and `answer_form` beside either is refused before any job goes on.
+
+A problem's manifest says whether its answers may come this way, in a table of its own:
+
+```toml
+[answer]
+modules = 800           # 1 to 1,000: how many modules an answer may bring
+budget_seconds = 7200   # 1,501 to 18,000: a budget longer than any level's
+```
+
+Either key may be left out, and a manifest without the table asks for neither. A table with any
+other key, or a number outside those ranges, is a manifest that cannot be read.
+
+| | An answer in several files |
+| --- | --- |
+| A module's name | `Proofs.<id>.` for a proof and `Proofs.<id>_neg.` for a refutation, and then one to eight parts, each a letter or `_` followed by letters, digits or `_`, 63 characters at most. So a module's file is inside `Proofs/<id>/`, the directory of the answer's name, and nowhere else. No two names may differ only in case |
+| How many | No more than the manifest's `modules`, and never more than 1,000. A problem whose manifest asks for none takes none |
+| How large | Each file 256 KiB at most, as any answer. The bundle 8 MiB at most |
+| The bundle's form | One form only: the keys sorted, nothing between the tokens, no character written as an escape that JSON does not require one for, UTF-8. So one answer has one hash, and `answer_sha256` is the bundle's |
+| The form screen | The answer's file is held to what any answer is held to. A module is held to what the library of a trial is held to: it may run no code while it builds, and may define no notation. It has no theorem to declare |
+
+The `answer` job first takes out whatever the goal holds under `Proofs/<id>/`: an earlier answer's
+modules are no part of this answer and are not under its hash. That is done for an answer in one
+file too. Then it writes each file at its name's path and builds the answer's module together with
+every module of the bundle, two modules at one time, so that no file is taken into a goal that was
+never built. It exports the answer's module, and the `verdict` job judges the two exports as it
+judges any. Nothing more is trusted than before: what a module declares can reach the finding only
+through the answer's export, where the six checkers read it.
+
+An answer that breaks one of the rules above is rejected by the `answer` job, with `module_name`,
+`too_many_modules`, `too_large`, or the form screen's reason and the module's name in the message.
+A bundle that is not in its one form is another matter. The bundle is made by whoever serves the
+answer, so that is a fault, `bundle`, and no rejection of the answer.
+
+The budget is the input `budget_seconds`, as before, and it may now be as long as 18,000 seconds.
+The check does not compare it with the manifest: whoever starts a check decides the budget, and a
+manifest that changed after an answer was sent must not turn that answer's check into a fault.
+With a budget above 1,500 the `answer` job and the `verdict` job have 350 minutes each, where they
+have 60 otherwise. An answer in several files is built with 13 GiB of memory, where any other has
+10. On 2026-12-06 a proof in 796 modules was killed for memory at 10 GiB with four modules building
+at one time, and built and exported at 13 GiB with two in 5,728 seconds.
+
+The verdict says what the run was asked for: `budget_seconds`, and `answer_form`, which is `null`
+for an answer in one file. For an answer in several files `answer_job.modules` is the number of
+modules the `answer` job says it wrote.
+
 Only the `answer` job runs submitted code, and nothing it says in the answer's favour is
 believed. (In a trial the `challenge` job builds the proposal's library and statements too.) The
 `verdict` job runs none of the answer. It checks the challenge's export against the
@@ -214,10 +265,12 @@ Reasons for a rejection:
 | `export_failed` | It built, and what it built could not be exported | `answer` |
 | `timeout` | It did not finish inside the time budget, building or being checked | either |
 | `resource_limit` | It used more memory, more processes, more disk or a larger export than a check allows | either |
-| `runs_code` | The file would run code while it builds. For the library and the statements of a trial also: it holds a command that defines notation | The form screen, in `answer` |
+| `runs_code` | The file would run code while it builds. For the library and the statements of a trial, and for a module of an answer in several files, also: it holds a command that defines notation | The form screen, in `answer` |
+| `module_name` | In an answer in several files: a module is not named below the answer's own module, a part of its name is not a letter or `_` followed by letters, digits or `_`, it has more than eight parts, or two names differ only in case | `answer` |
+| `too_many_modules` | In an answer in several files: more modules than the problem's manifest asks for, or more than 1,000 | `answer` |
 | `statements_do_not_build` | In a trial: the library or the statements do not build, or the challenge does not build over them | `answer` |
 | `challenge_altered` | In a trial: the theorem does not have exactly the expected type in the challenge's export, the goal's own statements are not exported from the challenge as they are from the goal alone, or the challenge built and could not be exported | `verdict` for the type, and `answer` for the challenge it made itself |
-| `too_large`, `not_utf8`, `hidden_characters` | The form screen refused the file | `answer` |
+| `too_large`, `not_utf8`, `hidden_characters` | The form screen refused the file. `too_large` also for a bundle above 8 MiB | `answer` |
 
 A reason from the `answer` job comes from a machine that ran the answer. It is believed because
 it can only be a rejection.
@@ -349,6 +402,22 @@ implication is `sorry`. Some attack the checker and not the mathematics:
   definition changed in a module must move the fingerprints of what rests on it and no other, and
   a manifest whose `module` does not declare the statement, or is outside the statements module,
   must fail the goal.
+- `fixtures/large-goal/` is a goal whose answers come in several files: a proof with three modules,
+  a refutation with one, a proof in one file to a problem that asks for a longer budget, and a
+  proof to a problem that asks for nothing. Its honest answers must be accepted, each served as its
+  bundle. `fixtures/large-corpus/` holds thirteen entries against it. A proof in one file to a
+  problem that takes modules must be accepted, and one that leans on the modules an earlier answer
+  left in the goal must fail to build. A module that runs code and one that defines a notation must
+  be refused by the screen, and the first is built with the screen off and must leave its mark. A
+  module named below another answer, two names that differ only in case, a module too many, and a
+  module where the manifest asks for none must each be rejected for that. A module that the answer
+  does not import and that does not build must be `build_failed`. A module whose theorem is
+  `sorry`, and one that declares a false statement as an axiom, must be `illegal_axiom`. And a
+  definition of the goal's brought under the same name must be `definition_mismatch`, once from a
+  module of the answer's own and once, with the rule for names off, from a module written over the
+  goal's statements. The job `large` also sends an answer through the three commands of a check,
+  as the check workflow calls them, and runs a goal check's build step on the goal: it must build
+  the one answer that is no large answer and name the other three as carried over.
 
 The self-test judges every honest answer in the template, which must be accepted, and every corpus
 file. It does the same for a one-problem goal that needs Mathlib, in `fixtures/`. It runs the
@@ -411,7 +480,7 @@ build. Every judgement of an answer, a first one or a second, is a run of `check
 | Job | Is given | Does | Hands on |
 | --- | --- | --- | --- |
 | `fingerprints` | The goal, with `Proofs/` and `Cuts/` taken out | Makes the challenge of each problem, of each settle problem's negation and of each cut, as the `challenge` job of a check does, and exports it | The SHA-256 of each export, as job outputs |
-| `build` | The goal as it is | Builds every file in `Proofs/` and `Cuts/` inside the sandbox, one at a time, each within the time budget | The files that did not build |
+| `build` | The goal as it is | Builds every file in `Proofs/` and `Cuts/` inside the sandbox, one at a time, each within the time budget. A large answer is not built | The files that did not build, and the large answers it left alone |
 | `report` | Nothing to build | Writes the report from the first job's outputs and the second job's list | `goal-check.json`, and `goal-check.jwt`, a token that vouches for it |
 
 Only the `build` job runs answers, and it is believed for one thing: a file it names is listed as
@@ -470,6 +539,20 @@ The report says which of the two happened, under `plain_build`:
 Whether the build was left out is read from the input and from how GitHub says the `build` job
 ended. If `skip` was asked and that job ran all the same, or did not end as skipped, the outcome
 is a fault and the report gives no fingerprint.
+
+**Large answers are carried over.** A large answer is a proof or a refutation that has modules of
+its own, in the directory of its name under `Proofs/`, or that answers a problem whose manifest
+asks for `budget_seconds`. It was given hours to build when it was judged, and the `build` job
+gives a file 25 minutes at most, so built there it would be listed as not building at every goal check and
+judged again each time for nothing. The `build` job does not build it. The report names it under
+`carried_over`, beside `not_building` and `not_reached` and in neither of them, and
+`plain_build.carried_over` is how many there are. Both are left out of a report that has none, so
+the report of a goal with no large answer is what it was. A file under `carried_over` was not built
+and is not known to build at this commit: it stands on the verdict it got. Its problem's
+fingerprint is made like any other, so a statement that changes under it still shows. A module
+below `Proofs/<id>/` is no answer file of the goal, and is never listed anywhere. The list is the
+`build` job's word, as the other two are, and nothing is decided from it: a consumer that does not
+read it reads the report as before.
 
 **Cuts that are given beside the goal's own.** A goal check takes one more input, `extra_cuts`: a
 JSON list of at most 200 cuts that are in no manifest of the goal, each
@@ -538,6 +621,14 @@ with hundreds of problems, making every challenge again is most of what such a c
   do build, which the `goal-lies` workflow shows. And it can leave out an answer that no longer
   builds, which no report can show. So a goal check is not proof that every answer in a goal
   still builds; only judging an answer again is.
+- A goal check does not build a large answer. So one that no longer builds, because a file of the
+  goal that it imports changed under it, is not found by a goal check, where an answer in one file
+  with a level's budget is. What it proves cannot change that way: the statement and everything the
+  statement reaches are under the problem's fingerprint, and that is made at every goal check.
+- The rule for the names of an answer's modules keeps a module's file inside the answer's own
+  directory, and the form screen keeps a module from running code. The finding rests on neither:
+  the corpus judges a module that is written over the goal's statements with the rule off, and
+  modules that run code with the screen off.
 - A goal check takes time in proportion to the goal, and the challenges are given ninety minutes.
   Without dependencies a run made about one challenge a second: 107 in 93 seconds, for a goal of
   49 problems. On a test goal whose statements import all of Mathlib it took about eleven seconds

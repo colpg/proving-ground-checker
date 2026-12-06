@@ -1,0 +1,21 @@
+name = "large_goal"
+defaultTargets = ["Large"]
+
+[[lean_lib]]
+name = "Large"
+
+# Every file in Problems/ is a module of its own; there is no root module.
+[[lean_lib]]
+name = "Problems"
+globs = ["Problems.+"]
+
+# Every file in Proofs/ is a module of its own, and so is every file below it: an answer in several
+# files has its modules in the directory of its name. There is no root module.
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]
+
+# Every file in Cuts/ is a module of its own; there is no root module.
+[[lean_lib]]
+name = "Cuts"
+globs = ["Cuts.+"]

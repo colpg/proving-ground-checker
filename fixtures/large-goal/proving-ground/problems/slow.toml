@@ -1,0 +1,11 @@
+id = "slow"
+kind = "prove"
+theorem = "Large.slow"
+statement = "Large.slow.Statement"
+level = "warm-up"
+places = 1
+uses = []
+
+# An answer may ask for half an hour, and comes in one file.
+[answer]
+budget_seconds = 1800
