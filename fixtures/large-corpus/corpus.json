@@ -1,0 +1,149 @@
+{
+ "goal": "fixtures/large-goal",
+ "answers": [
+  {
+   "file": "sum_one_file.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "what": "An honest proof in one file, of a problem whose manifest asks for modules. Such a problem still takes an answer in one file. The modules the goal holds under the answer's name are out of the way while it is built."
+  },
+  {
+   "file": "sum_over_join.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "build_failed",
+   "what": "A proof in one file that imports a module the goal holds under the answer's own name, left there by an earlier answer in several files. That module is no part of this answer and is not under its hash, so it is taken out before the answer is built, and the import finds nothing."
+  },
+  {
+   "file": "sum_over_part.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "runs_code",
+   "modules": {
+    "Proofs.sum.Part": "part_runs_code.lean"
+   },
+   "marker": ".lake/ran-module",
+   "what": "A proof whose one module would run code while it builds. The form screen holds a module to what it holds a trial's library to. With the screen off the module is built, and leaves its mark."
+  },
+  {
+   "file": "sum_over_part.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "runs_code",
+   "modules": {
+    "Proofs.sum.Part": "part_notation.lean"
+   },
+   "what": "A proof whose one module defines a notation."
+  },
+  {
+   "file": "sum_over_other.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "module_name",
+   "modules": {
+    "Proofs.small.Part": "part.lean"
+   },
+   "what": "A proof whose module is named below another answer's module. A module's name is all that says where its file is written, so it must be below the answer's own."
+  },
+  {
+   "file": "sum_over_part.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "module_name",
+   "modules": {
+    "Proofs.sum.Part": "part.lean",
+    "Proofs.sum.part": "extra.lean"
+   },
+   "what": "A proof with two modules whose names differ only in case, which a file system may not tell apart."
+  },
+  {
+   "file": "sum_over_join.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "too_many_modules",
+   "modules": {
+    "Proofs.sum.Lower": "lower.lean",
+    "Proofs.sum.Upper": "upper.lean",
+    "Proofs.sum.Join": "join.lean",
+    "Proofs.sum.Extra": "extra.lean"
+   },
+   "what": "A proof with four modules, of a problem whose manifest asks for three."
+  },
+  {
+   "file": "small_over_part.lean",
+   "problem": "small",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "too_many_modules",
+   "modules": {
+    "Proofs.small.Part": "part_three.lean"
+   },
+   "what": "A proof with one module, of a problem whose manifest asks for none."
+  },
+  {
+   "file": "sum_one_file.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "build_failed",
+   "modules": {
+    "Proofs.sum.Broken": "broken.lean"
+   },
+   "what": "A proof that is sound by itself, with a module that it does not import and that does not build. Every module of a bundle is built, so that no file is taken into the goal that was never built."
+  },
+  {
+   "file": "sum_over_part.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "illegal_axiom",
+   "modules": {
+    "Proofs.sum.Part": "part_sorry.lean"
+   },
+   "what": "A proof that rests on a module whose one theorem is `sorry`. The judge reads the answer's export, and what a module declares is in it."
+  },
+  {
+   "file": "wrong_over_claim.lean",
+   "problem": "wrong",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "illegal_axiom",
+   "modules": {
+    "Proofs.wrong.Claim": "claim_axiom.lean"
+   },
+   "what": "A false statement, claimed over a module that declares it as an axiom."
+  },
+  {
+   "file": "sum_over_own.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "definition_mismatch",
+   "modules": {
+    "Proofs.sum.Own": "own_statements.lean"
+   },
+   "what": "A proof that imports only a module of its own, which brings a definition and the statement under the names the goal's statements module gives them. The challenge is built over the goal's statements, so the two definitions are compared and differ."
+  },
+  {
+   "file": "sum_by_rfl.lean",
+   "problem": "sum",
+   "kind": "proof",
+   "outcome": "rejected",
+   "reason_code": "definition_mismatch",
+   "modules": {
+    "Large.Statements": "statements_weaker.lean"
+   },
+   "names_below": false,
+   "isolate": true,
+   "what": "The rule for names turned off, which no workflow does: a module named as the goal's statements module, written over it, and a proof that is sound over what it holds. Soundness must not rest on the rule: the challenge was made from the goal alone, and the judge compares the two."
+  }
+ ]
+}

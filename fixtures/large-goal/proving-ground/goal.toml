@@ -1,0 +1,7 @@
+title = "Fixture: answers in several files"
+licence = "Apache-2.0"
+statements = "Large.Statements"
+roots = ["sum"]
+permitted_axioms = ["propext", "Quot.sound", "Classical.choice"]
+may_import = ["Large"]
+report_to = ""

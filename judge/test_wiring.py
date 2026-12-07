@@ -167,6 +167,42 @@ same("  and the verdict job is told what the run was asked for, and does not tak
 same("trial: the copy whose answer job lies names the inputs the challenge step and the verdict step read", [(lie.get("env") or {}).get(k) for k in ("NEW_CHILDREN", "CUT_PARENT", "CUT_CHILDREN", "CUT_THEOREM")], [""] * 4)
 
 
+# ---- an answer in several files, and a budget longer than a level's ----
+# The form an answer comes in is an input of the run. It reaches every job from the input; the answer job and the
+# verdict job hand it to the judge, and the challenge job, which is given no answer, does not. A budget above a
+# level's gives the two jobs that spend it a longer time limit, and an answer in several files gives the answer
+# job's build more memory and the fetch of it a larger size.
+given = (check.get(True) or check.get("on"))["workflow_dispatch"]["inputs"]
+same("form: the input is a text that is empty unless it is given", [given.get("answer_form", {}).get(k) for k in ("type", "default", "required")], ["string", "", False])
+same("form: it reaches every job from the input", (check.get("env") or {}).get("ANSWER_FORM"), "${{ inputs.answer_form }}")
+same("  and no job sets it for itself", [k for j in (cc, ca, cv) for k in (j.get("env") or {}) if k == "ANSWER_FORM"], [])
+FORM_OPTION = '--answer-form "$ANSWER_FORM"'
+same("form: the answer job and the verdict job hand it to the judge, and the challenge job does not",
+     [FORM_OPTION in str(step(check["jobs"][j], s).get("run")) for j, s in (("challenge", "Build the challenge"), ("answer", "Run the controls, build"), ("verdict", "Run the controls, judge"))], [False, True, True])
+same("form: the copy whose answer job lies names the input the verdict step reads, and leaves it empty", (lie.get("env") or {}).get("ANSWER_FORM"), "")
+LONG = "${{ fromJSON(inputs.budget_seconds) > 1500 && 350 || 60 }}"
+same("budget: the answer job and the verdict job have 350 minutes for a budget above a level's, and 60 otherwise", [j.get("timeout-minutes") for j in (ca, cv)], [LONG] * 2)
+same("  and the challenge job, which builds no answer, has 60", cc.get("timeout-minutes"), 60)
+MEMORY = lambda j: [(s_.get("env") or {}).get("PG_MEMORY_MAX") for s_ in j["steps"] if "PG_MEMORY_MAX" in (s_.get("env") or {})]
+same("form: the answer job's build may hold 13G for an answer in several files, and 10G for any other", MEMORY(ca), ["${{ inputs.answer_form == 'modules' && '13G' || '10G' }}"])
+same("  and that is set where the control group is made", "PG_MEMORY_MAX" in (step(ca, "Install the goal's Lean release").get("env") or {}), True)
+same("  and no other job sets a limit of its own", [MEMORY(j) for j in (cc, cv)], [[], []])
+FETCH = step(ca, "Fetch the answer").get("run") or ""
+same("form: an answer in several files may be 8 MiB as it is fetched, and any other answer 256 KiB",
+     [text in FETCH for text in ("limit=262144; seconds=60", 'if [ "$ANSWER_FORM" = modules ]; then limit=8388608; seconds=300; fi', '--max-filesize "$limit" --max-time "$seconds"')], [True] * 3)
+# The judge's own numbers are the ones the workflow and the check of the inputs use.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import judge  # noqa: E402
+INPUTS_SH = open(os.path.join(ROOT, "judge", "inputs.sh"), encoding="utf-8").read()
+same("budget: the most the judge knows is 18000 seconds", judge.MAX_BUDGET, 18000)
+same("  and the time limit grows above the budget a level can have", (judge.LEVEL_BUDGET, "> %d &&" % judge.LEVEL_BUDGET in LONG), (1500, True))
+same("form: the size the workflow fetches is the size the judge takes, for a bundle and for a file", (judge.MAX_BUNDLE, judge.MAX_ANSWER), (8388608, 262144))
+same("form: the check of the inputs knows the forms the judge knows, and no other", '[[ "${ANSWER_FORM:-}" =~ ^(%s)?$ ]] ||' % "|".join(f for f in judge.FORMS if f) in INPUTS_SH, True)
+same("budget: the check of the inputs takes a budget up to the most the judge knows, and no longer one", '[ "$BUDGET" -le %d ] ||' % judge.MAX_BUDGET in INPUTS_SH, True)
+# 350 minutes must hold the build and the export inside the longest budget, with what comes before them.
+same("budget: the longest budget fits the time limit, with 50 minutes to spare for the steps around the build", 350 * 60 - judge.MAX_BUDGET >= 3000, True)
+
+
 # ---- goal-lie-run.yml still copies goal-check.yml where the goal-lies test rests on it ----
 glie = load("goal-lie-run.yml"); lf, ll, lr = glie["jobs"]["fingerprints"], glie["jobs"]["liar"], glie["jobs"]["report"]
 same("goal lies: only the report job may ask for an identity token, in the copy too", may_ask(glie), may_ask(goal))

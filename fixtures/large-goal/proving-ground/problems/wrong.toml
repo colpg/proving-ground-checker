@@ -1,0 +1,11 @@
+id = "wrong"
+kind = "settle"
+theorem = "Large.wrong"
+statement = "Large.wrong.Statement"
+level = "warm-up"
+places = 1
+uses = []
+
+# A proof or a refutation may bring one module of its own.
+[answer]
+modules = 1

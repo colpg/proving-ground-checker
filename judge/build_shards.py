@@ -20,7 +20,7 @@ def collect(root, planned, build_kind):
     """A missing, stale or incomplete worker is not an empty, successful worker."""
     if not isinstance(planned, list) or not 1 <= len(planned) <= 4:
         raise ValueError("missing build inventory")
-    broken, late = [], []
+    broken, late, carried = [], [], set()
     for index, spec in enumerate(planned):
         if spec["index"] != index or spec["count"] != len(planned):
             raise ValueError("inconsistent build inventory")
@@ -39,10 +39,16 @@ def collect(root, planned, build_kind):
             raise ValueError("invalid coverage on worker %d" % index)
         broken.extend(failed)
         late.extend(missed)
+        # The large answers, which no worker builds and every worker names. What one worker names is enough.
+        named = part.get("carried_over", [])
+        if not isinstance(named, list) or not all(isinstance(n, str) for n in named) or len(named) > 2000:
+            raise ValueError("invalid list of large answers on worker %d" % index)
+        carried.update(named)
     if len(set(broken + late)) != len(broken) + len(late):
         raise ValueError("overlapping shard reports")
-    return {"kind": build_kind, "state": "done", "files": sum(s["files"] for s in planned),
+    made = {"kind": build_kind, "state": "done", "files": sum(s["files"] for s in planned),
             "workers": len(planned), "not_building": sorted(broken), "not_reached": sorted(late)}
+    return dict(made, carried_over=sorted(carried)) if carried else made
 
 
 def main():

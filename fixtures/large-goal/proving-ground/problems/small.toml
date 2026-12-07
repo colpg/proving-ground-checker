@@ -1,0 +1,7 @@
+id = "small"
+kind = "prove"
+theorem = "Large.small"
+statement = "Large.small.Statement"
+level = "warm-up"
+places = 1
+uses = []

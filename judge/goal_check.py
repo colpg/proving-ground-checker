@@ -57,6 +57,14 @@ The build step's word is believed for nothing but this: a file it names, if it i
 of this goal, is listed as not building. A file it did not reach inside its time is listed too,
 since nothing showed that it builds. All a lie there can cause is that answers are judged again.
 
+The build step does not build a large answer: an answer that came in several files, or an answer to
+a problem whose manifest asks for a budget longer than any other check has. Such an answer was given
+hours to build when it was judged, and the build step gives a file 25 minutes at most. Built here it would
+be listed as not building at every goal check, and be judged again each time for nothing. It is
+carried over by its verdict: the report names it under `carried_over`, in neither of the other two
+lists, and says nothing more of it. Its problem's fingerprint is made like every other, so a
+statement that changes under it still shows.
+
 `fingerprints` and `build` run `lake` and `bwrap` and write inside the goal directory; they are
 meant for a machine that is thrown away afterwards. `precheck` and `report` change nothing."""
 import argparse, json, os, re, shutil, sys, tempfile, time
@@ -159,7 +167,19 @@ def precheck(goal):
     return None, found
 
 
-def answers_in(goal):
+def is_large(goal, rel):
+    """Whether an answer file is a large answer's: a proof or a refutation that has modules of its own, in the
+    directory of its name, or that answers a problem whose manifest asks for a longer budget. It reads file names
+    and one manifest, and runs nothing. A manifest that cannot be read asks for nothing here: the precheck is
+    what refuses a goal for it."""
+    if not rel.startswith("Proofs/"): return False
+    stem = rel[len("Proofs/"):-len(".lean")]
+    if os.path.isdir(os.path.join(goal, "Proofs", stem)): return True
+    try: return judge.asks(judge.manifest(goal, "problems", stem[:-4] if stem.endswith("_neg") else stem))["budget_seconds"] is not None
+    except Exception: return False  # noqa: BLE001 - whatever a manifest can do to its reader
+
+
+def all_answers_in(goal):
     """The goal's answer files, as Proofs/<name>.lean and Cuts/<name>.lean."""
     files = []
     for d in ("Proofs", "Cuts"):
@@ -167,6 +187,17 @@ def answers_in(goal):
             rel = "%s/%s" % (d, f)
             if ANSWER_FILE.fullmatch(rel) and os.path.isfile(os.path.join(goal, rel)): files.append(rel)
     return files
+
+
+def answers_in(goal):
+    """The answer files the build step builds: all of them but the large answers'. The job that plans the build's
+    workers and each worker read the same list from here."""
+    return [rel for rel in all_answers_in(goal) if not is_large(goal, rel)]
+
+
+def carried_in(goal):
+    """The answer files the build step does not build, because they are large answers'."""
+    return [rel for rel in all_answers_in(goal) if is_large(goal, rel)]
 
 
 def fingerprints(goal, total, extra=(), only=None):
@@ -242,7 +273,9 @@ def plain_build(goal, budget, total, shard=None):
     if refused: return dict(B, state="refused", reason_code=refused[0], message=refused[1])
     ok, before = judge.controls(); B["controls"] = before
     if not ok: return dict(B, reason_code="controls", message="the judge is not working on this machine")
-    files = answers_in(goal)
+    # Every worker names the large answers, which none of them builds: they are in no worker's share.
+    files = answers_in(goal); carried = carried_in(goal)
+    if carried: B["carried_over"] = carried
     if shard is not None:
         planned = build_shards.plan(files)
         if not 0 <= shard < len(planned):
@@ -359,8 +392,14 @@ def report(env, jobs, build):
     # Two lists, never one: a file that did not build is a finding about the file, and one that was not reached is
     # a finding about the run. A file named in both did not build.
     broken = pick(lists[0]); late = [f for f in pick(lists[1]) if f not in broken]
+    # A third list: the large answers, which the build step does not build. Only a proof or a refutation can be
+    # one, and a file the build step also named in one of the other two lists stays there.
+    said_carried = build.get("carried_over"); proofs = {f for f in known if f.startswith("Proofs/")}
+    carried = sorted({f for f in (said_carried if isinstance(said_carried, list) else []) if isinstance(f, str) and f in proofs and f not in broken and f not in late})
     R.update(fingerprints=fp, negation_fingerprints=neg, cut_fingerprints=cuts, extra_cuts={"fingerprints": extra, "refused": refused},
              not_building=broken[:MAX_LISTED], not_reached=late[:MAX_LISTED], plain_build={"did_not_build": len(broken), "not_reached": len(late)})
+    # Said only where there is one: the report of a goal with no large answer is as it always was.
+    if carried: R["carried_over"] = carried[:MAX_LISTED]; R["plain_build"]["carried_over"] = len(carried)
     # Reaching every file is different from every file building, and from judging a theorem.
     if type(build.get("workers")) is int and 1 <= build["workers"] <= 4 and type(build.get("files")) is int:
         R["plain_build"].update(workers=build["workers"], files=build["files"],

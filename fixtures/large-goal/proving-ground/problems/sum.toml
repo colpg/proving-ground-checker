@@ -1,0 +1,11 @@
+id = "sum"
+kind = "prove"
+theorem = "Large.sum"
+statement = "Large.sum.Statement"
+level = "warm-up"
+places = 1
+uses = []
+
+# An answer may bring up to three modules of its own.
+[answer]
+modules = 3
