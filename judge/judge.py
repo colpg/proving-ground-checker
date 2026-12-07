@@ -173,8 +173,9 @@ RUNS_CODE = (
                                                            "CommandElab", "TermElab", "Lake", "runFrontend", "loadDynlib")),
 )
 # What a trial's library and its statements may not hold beside that: the commands that define notation. An answer
-# may keep them. The same lexical rule, on the raw text.
-DEFINES_NOTATION = (("a command that defines notation", W("notation", "infix", "infixl", "infixr", "prefix", "postfix", "binder_predicate")),)
+# may keep them. The same lexical rule, on the raw text. `notation3` is Mathlib's (Mathlib.Util.Notation3), a
+# command on every goal that depends on Mathlib, and the whole-word rule for `notation` does not see it.
+DEFINES_NOTATION = (("a command that defines notation", W("notation", "notation3", "infix", "infixl", "infixr", "prefix", "postfix", "binder_predicate")),)
 # An attribute can install code, and a library can add such attributes faster than a list of bad
 # ones could follow. So an answer may use only the attributes named here, and every other is refused.
 ALLOWED_ATTRIBUTES = frozenset(("simp simps reducible irreducible semireducible instance ext norm_cast push_cast coe refl symm trans congr gcongr mono "
