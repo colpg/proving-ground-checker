@@ -169,6 +169,16 @@ never built. It exports the answer's module, and the `verdict` job judges the tw
 judges any. Nothing more is trusted than before: what a module declares can reach the finding only
 through the answer's export, where the six checkers read it.
 
+One thing to know before a library is sent this way: **give every instance a name**. Lean 4.36.0
+makes the name of an instance that is declared without one from what it is an instance of and, at
+most, from the first part of its module's name. Under one answer that part is `Proofs` for every
+module. So two modules that each declare such an instance, of one class and in one namespace, give
+it one and the same name, and no third module can import both: Lean stops with `environment already
+contains`, and the answer is rejected with `build_failed`. A library whose modules have names of
+one part each never meets this, since there the first part differs from module to module. A name
+for each instance is enough, and so is `private`. On 2026-12-07 a library of 796 modules that
+builds as it was published was rejected for this when it was sent as one answer.
+
 An answer that breaks one of the rules above is rejected by the `answer` job, with `module_name`,
 `too_many_modules`, `too_large`, or the form screen's reason and the module's name in the message.
 A bundle that is not in its one form is another matter. The bundle is made by whoever serves the
