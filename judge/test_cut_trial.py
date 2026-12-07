@@ -127,7 +127,8 @@ for label, raw in NOT:
 
 # ---- the form screen for a library and for statements ----
 SEVEN = ['notation "x" => 1', 'infix:50 " ≺ " => f', 'infixl:65 " ⊕ " => f', 'infixr:35 " ⇒ " => f', 'prefix:max "√" => f', 'postfix:max "!" => f', 'binder_predicate x " > " y:term => `($x > $y)',
-         'local notation "x" => 1', 'scoped notation "x" => 1', 'scoped[N] infixl:65 " ⊕ " => f', 'open N in\nnotation "x" => 1', '/-- doc -/\nnotation "x" => 1', '-- a comment that says notation']
+         'local notation "x" => 1', 'scoped notation "x" => 1', 'scoped[N] infixl:65 " ⊕ " => f', 'open N in\nnotation "x" => 1', '/-- doc -/\nnotation "x" => 1', '-- a comment that says notation',
+         'notation3 "‖" x "‖" => norm x', 'local notation3 "x" => 1', 'scoped[N] notation3 "x" => 1']
 for text in SEVEN:
     got = judge.screen(text.encode(), None, overlay=True)
     said(got is not None and got[0] == "runs_code" and "notation" in got[1], "screen: a library or statements are refused for " + text.replace("\n", " / ")[:44], (got[1] if got else "LET THROUGH")[:50])
@@ -136,7 +137,7 @@ for text in SEVEN:
 for text in ['#eval 1', 'macro "x" : term => `(1)', 'macro_rules | `(x) => `(1)', 'syntax "x" : term', 'elab "x" : command => pure ()', '@[command_elab x] def f := 1', 'initialize x : Nat ← pure 1', 'def f : IO Unit := pure ()']:
     got = judge.screen(text.encode(), None, overlay=True)
     said(got is not None and got[0] == "runs_code", "screen: a library or statements are refused for what an answer is refused for: " + text[:28], (got[1] if got else "LET THROUGH")[:40])
-for text in ['abbrev N.One.Statement : Prop := True', 'def notations := 1\ndef prefix_sum := 2\ndef infixes := 3\ndef my_postfix := 4', '@[simp] theorem N.t : True := trivial', 'import Mathlib.Data.Nat.Notation', 'instance : Inhabited Nat := ⟨0⟩', '']:
+for text in ['abbrev N.One.Statement : Prop := True', 'def notations := 1\ndef notation3s := 5\ndef prefix_sum := 2\ndef infixes := 3\ndef my_postfix := 4', '@[simp] theorem N.t : True := trivial', 'import Mathlib.Data.Nat.Notation', 'instance : Inhabited Nat := ⟨0⟩', '']:
     got = judge.screen(text.encode(), None, overlay=True)
     said(got is None, "screen: a library or statements may hold " + (text.replace("\n", " / ")[:52] or "nothing at all"), "" if got is None else "refused: %s" % got[1][:50])
 said(judge.screen(b"\xe2\x80\x8bdef x := 1", None, overlay=True)[0] == "hidden_characters" and judge.screen(b"x" * (judge.MAX_ANSWER + 1), None, overlay=True)[0] == "too_large", "screen: a library or statements are held to an answer's size and characters")
