@@ -192,6 +192,19 @@ have 60 otherwise. An answer in several files is built with 13 GiB of memory, wh
 10. On 2026-12-06 a proof in 796 modules was killed for memory at 10 GiB with four modules building
 at one time, and built and exported at 13 GiB with two in 5,728 seconds.
 
+A longer budget does not make every answer checkable. The budget covers the six checkers together,
+one after another in the `verdict` job, which has 10 GiB. That proof's export, 283 MB, has been seen
+to be too much for them. On 2026-12-07 this workflow's `verdict` job ended on it as `timeout` at
+18,000 seconds with one checker done. Each checker was then given the export alone, on a machine of
+its own with 13 GiB of the machine's 15.6: Lean's own kernel accepted it in 9,655 seconds, nanoda in
+5,849, lean4lean in 15,220 and Lean in its paranoid form in 14,921, which is 45,644 seconds
+together, and con-ron and con-leche were killed for memory, after 278 and 4,467 seconds. On the
+first two fifths of the export's lines, 112 MB, con-ron still accepted, with its memory at the 13
+GiB, and con-leche with 8,353 MiB. On the first fifth, 55 MB, con-ron, con-leche and nanoda each
+accepted in under 20 seconds with under 1.3 GiB. Memory did not follow the export's size, so these
+figures say where one kind of proof stopped fitting, and another needs a run of its own. An answer
+the six cannot hold or finish is rejected with `resource_limit` or `timeout`, whatever its budget.
+
 The verdict says what the run was asked for: `budget_seconds`, and `answer_form`, which is `null`
 for an answer in one file. For an answer in several files `answer_job.modules` is the number of
 modules the `answer` job says it wrote.
