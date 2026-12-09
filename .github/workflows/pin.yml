@@ -48,11 +48,12 @@ jobs:
           # second word is the commit either way.
           git for-each-ref --format='%(refname:short) %(*objectname) %(objectname)' refs/tags \
             | python3 -c 'import json, sys; print(json.dumps({l.split()[0]: l.split()[1] for l in sys.stdin if l.strip()}))' > "$RUNNER_TEMP/tags.json"
-          if name="$(python3 judge/pin.py "$head" "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/tags.json")"; then
-            echo "name=$name" >> "$GITHUB_OUTPUT"
-          else
-            echo "no pin: $name"
-          fi
+          # Exit 0 names the pin and exit 3 says master is not ready. Anything else is the rule itself failing,
+          # and that must stop the step: a crash would otherwise read as a master that is not ready.
+          rc=0; name="$(python3 judge/pin.py "$head" "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/tags.json")" || rc=$?
+          if [ "$rc" -eq 0 ]; then echo "name=$name" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 3 ]; then echo "no pin: $name"
+          else exit "$rc"; fi
           echo "head=$head" >> "$GITHUB_OUTPUT"
       - name: Say
         if: steps.decide.outputs.name != ''
