@@ -1,0 +1,89 @@
+# Says when master is ready to be the next pin: self-test, lies and goal-lies have all passed on it.
+#
+# A pin (`pin-N`) is the tag The Colony's judge names. A maintainer used to tag it by hand after reading that the
+# three suites had passed on master; that rule needs no judgement, so this workflow applies it (judge/pin.py, with
+# its table of cases in judge/test_pin.py, run by the self-test) and writes the tag's name, its message and the two
+# commands into the run's summary. It does not make the tag: this repository's ruleset lets only an admin create
+# a tag, and the token of a run is not one. A maintainer runs the two commands.
+#
+# It runs when any of the three finishes on master, and tags only if, for each of the three, the newest run for a
+# push of master's present commit succeeded, and that commit has no pin yet. It runs the code of master only and
+# reads run and tag lists. It can write nothing: its token is read-only.
+#
+# A tag changes nothing by itself: moving production to a new pin stays a person's act on The Colony's side.
+name: pin
+
+on:
+  workflow_run:
+    workflows: [selftest, lies, goal-lies]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pin
+  cancel-in-progress: false
+
+jobs:
+  pin:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4, pinned by commit
+        with:
+          ref: master
+          fetch-depth: 0
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(git rev-parse HEAD)"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${head}&per_page=100" --jq '.workflow_runs' > "$RUNNER_TEMP/runs.json"
+          # `%(*objectname)` is the commit an annotated tag points to and is empty for a lightweight tag, so the
+          # second word is the commit either way.
+          git for-each-ref --format='%(refname:short) %(*objectname) %(objectname)' refs/tags \
+            | python3 -c 'import json, sys; print(json.dumps({l.split()[0]: l.split()[1] for l in sys.stdin if l.strip()}))' > "$RUNNER_TEMP/tags.json"
+          # Exit 0 names the pin and exit 3 says master is not ready. Anything else is the rule itself failing,
+          # and that must stop the step: a crash would otherwise read as a master that is not ready.
+          rc=0; name="$(python3 judge/pin.py "$head" "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/tags.json")" || rc=$?
+          if [ "$rc" -eq 0 ]; then echo "name=$name" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 3 ]; then echo "no pin: $name"
+          else exit "$rc"; fi
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: Say
+        if: steps.decide.outputs.name != ''
+        env:
+          NAME: ${{ steps.decide.outputs.name }}
+          HEAD: ${{ steps.decide.outputs.head }}
+        run: |
+          last="$(git tag --list 'pin-*' --sort=-version:refname | head -n 1)"
+          {
+            echo "$NAME: master at ${HEAD:0:7}"
+            echo
+            echo "Named by the pin workflow: self-test, lies and goal-lies passed on master at this commit."
+            if [ -n "$last" ]; then
+              echo "Since $last:"
+              git log --first-parent --format='- %s' "$last..$HEAD"
+            fi
+          } > "$RUNNER_TEMP/message.txt"
+          {
+            echo "## Ready to tag: $NAME at ${HEAD:0:7}"
+            echo
+            echo "Save the message below as message.txt, then:"
+            echo
+            echo '```'
+            echo "git tag -a $NAME $HEAD -F message.txt"
+            echo "git push origin $NAME"
+            echo '```'
+            echo
+            echo "The message:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/message.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
