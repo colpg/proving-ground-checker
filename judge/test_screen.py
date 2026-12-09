@@ -41,7 +41,14 @@ REFUSED = [
     # names found in review that reach the elaborator or the system without the older words
     'def f : Lean.Elab.Command.CommandElab := fun _ => pure ()', 'def f : Lean.Elab.Term.TermElab := x', 'import Lake', 'def f := Lake.testProc x',
     'def f := Lean.Elab.runFrontend x', 'def f := Lean.loadDynlib x',
+    # a refused word that Lean reads as a name of its own although a name character stands before it: after a number,
+    # after a character literal, after an escape, after a letter that cannot begin a name with what follows
+    'def f : 0IO Unit := pure ()', "def f : 'a'IO Unit := pure ()", "def f : '\\n'IO Unit := pure ()", "def f : '\\x41'IO Unit := pure ()",
+    "def f : '\\u{41}'IO Unit := pure ()", 'def f : λIO Unit := pure ()', "def f : '\\''IO Unit := pure ()", 'def f : 0x1FIO Unit := pure ()',
+    'def f := 0unsafe', "example : True := by 'a'run_tac pure ()", 'def x := 0attribute [init] f', "def x := 'a'attribute\n [extern \"c\"] f",
+    'def x := 1macro "x" : term => `(1)', "def x := 'a'elab_rules : command | `(x) => pure ()", 'def f : ΠMetaM Unit := x', 'def f := "\\tIO"',
 ]
+OVERLAY_REFUSED = ['def x := 0notation "a" => 1', "def x := 'a'infixl:65 \" + \" => f", 'def x := λprefix:max "-" => f']
 ALLOWED = [
     'theorem t : True := trivial', 'theorem t : 2 + 2 = 4 := by decide', 'lemma t (a b : Nat) : a + b = b + a := by omega',
     'open Real Nat in\ntheorem t : True := trivial', 'set_option maxRecDepth 2000 in\ntheorem t : True := trivial',
@@ -55,6 +62,9 @@ ALLOWED = [
     '@[simp, norm_cast] theorem t : True := trivial', '@[ext] theorem t : True := trivial', '@[reducible] def f := 1',
     '@[to_additive] theorem t : True := trivial', '@[local simp, scoped instance] def f := 1', '@[simp ←] theorem t : True := trivial',
     'attribute [local simp] foo bar', '@[simp]\ntheorem t : True := trivial', 'import Mathlib.Tactic.Linarith', 'open Lean.Elab.Tactic in\ntheorem t : True := trivial',
+    # one name to Lean, with an apostrophe or a digit inside it or at its end
+    "def IO' := 1", "def x'IO := 1", "def a1IO := 1", "def _IO := 1", "def unsafe' := 1", "def h_attribute [Inhabited α] := 1", "def my_attribute\n [Inhabited α] := 1",
+    "theorem t (hIO : True) : True := hIO", 'def f := "a\\tb"', "def c := 'a'", "def n := 0x1F + 1e5", "def λx := 1", 'theorem t : ∀ ε > 0, ε = ε := fun _ _ => rfl',
 ]
 
 wrong = 0
@@ -64,6 +74,46 @@ for text in REFUSED:
 for text in ALLOWED:
     got = runs_code(text); good = got is None; wrong += not good
     print("%-5s allowed  %-58s %s" % ("ok" if good else "WRONG", text.replace("\n", " / ")[:58], "" if good else "refused for `%s`" % got[1]))
+
+for text in OVERLAY_REFUSED:
+    got = screen(("theorem t : True := trivial\n" + text).encode(), "t", overlay=True); good = got is not None and got[0] == "runs_code"; wrong += not good
+    print("%-5s refused  %-58s %s" % ("ok" if good else "WRONG", text[:58], got[1][:60] if got else "it was let through as a library"))
+
+# ---- where Lean ends a token ----
+# A small model of how Lean splits a line into tokens, enough for the pieces below: a number, a character literal with
+# or without an escape, a name (which may hold digits and apostrophes after its first character), `λ` which is a
+# token by itself, and any other character alone. Whenever the model reads the name IO, the rule must refuse the text.
+# The model errs toward reading IO: where it is unsure whether a literal closes, it takes the reading that frees the name.
+def names(text):
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isascii() and (ch.isalpha() or ch == "_"):
+            j = i + 1
+            while j < n and text[j].isascii() and (text[j].isalnum() or text[j] in "_'"): j += 1
+            out.append(text[i:j]); i = j
+        elif ch.isdigit():
+            while i < n and text[i].isdigit(): i += 1
+        elif ch == "'":
+            if text[i + 1:i + 2] == "\\":
+                j = text.find("'", i + 3); i = j + 1 if j >= 0 else i + 1
+            elif text[i + 2:i + 3] == "'": i += 3
+            else: i += 1
+        else: i += 1
+    return out
+PIECES_IO = ["IO", "x", "0", "'a'", "'\\n'", "'", "λ", " ", "_", "\\", "."]; n = missed = stricter = 0
+for k in range(1, 6):
+    for combo in itertools.product(PIECES_IO, repeat=k):
+        if "IO" not in combo: continue
+        text = "".join(combo); n += 1; reads = "IO" in names(text); refuses = runs_code(text) is not None
+        missed += reads and not refuses; stricter += refuses and not reads
+        if reads and not refuses and missed <= 5: print("      let through although Lean reads the name: %r" % text)
+wrong += bool(missed)
+print("%-5s tokens   on %d short texts that hold IO, none where the model reads the name IO is let through (%d let through; %d refused beyond the model)" % ("WRONG" if missed else "ok", n, missed, stricter))
+# Time: the largest file the screen lets through, as very many short runs, as one long run, and as one long run that is no plain name.
+for label, body in (("short runs", "a " * (MAX_ANSWER // 2)), ("one plain run", "IO" * (MAX_ANSWER // 2 - 8) + "x"), ("one run after a digit", "0" + "aI" * (MAX_ANSWER // 2 - 8))):
+    t0 = time.time(); got = runs_code(body); took = time.time() - t0; good = took < 3 and got is None; wrong += not good
+    print("%-5s time     %-24s read in %.3f s (under 3 s), %s" % ("ok" if good else "WRONG", label, took, "let through" if got is None else "refused"))
 
 # ---- the declaration test ----
 T = "Goal.thm"; D = "theorem " + T
