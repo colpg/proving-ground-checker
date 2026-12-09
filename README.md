@@ -359,6 +359,12 @@ The form screen therefore refuses a file that would run code while it builds, wi
 
 `judge/judge.py` has the lists.
 
+A word of these lists is not refused inside a longer plain name: `myIO` and `macros_done` pass. A
+plain name here is ASCII letters, digits, `_` and `'`, beginning with a letter or `_`. Where a word
+of a list stands in any other run of such characters, or in one just after a backslash, the file
+is refused, because Lean may read the word there as a name of its own: `0IO` is a number and then
+`IO`. So a comment that quotes a word as `'macro'` is refused, as one that holds the bare word always was.
+
 For the library and the statements of a trial the screen refuses one thing more, under the same
 reason: the commands that define notation, which are `notation`, `infix`, `infixl`, `infixr`,
 `prefix`, `postfix` and `binder_predicate`. An answer may hold them, and so may a trial's

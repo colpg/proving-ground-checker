@@ -164,23 +164,34 @@ CGROUP = os.environ.get("PG_CGROUP", "")  # a control group that setup.sh made, 
 # commands of its own. Each was shown to run code: corpus/runs_code/ has one file for each way in.
 # The rule is lexical and reads the raw text, comments and strings included. A wrong refusal costs
 # a reworded comment; a lexer of ours that disagreed with Lean's would cost more.
-W = lambda *words: r"(?<![\w'])(?:%s)(?![\w'])" % "|".join(words)
+#
+# A word of these lists is looked for in every run of name characters (letters and digits of any
+# script, `_` and `'`). A run that is a plain ASCII name, `[A-Za-z_][A-Za-z0-9_']*`, and does not
+# stand just after a backslash is one name to Lean: it is refused only when the whole run is a
+# word of the list, so `myIO` and `macros_done` pass. Every other run is refused when a word of
+# the list is anywhere in it, because Lean may end a token inside such a run and read the rest as a
+# name of its own: after a number, after a character literal, after an escape, after a letter
+# that cannot begin a name. Each rule is (what it is, the words, a pattern that needs no such care).
+RUN = re.compile(r"[\w']+")
+PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_']*")
+W = lambda *words: re.compile("|".join(words))
 RUNS_CODE = (
-    ("a command that runs code", r"#eval|" + W("run_cmd", "run_elab", "run_meta", "initialize", "builtin_initialize")),
-    ("a command that defines syntax or what it does", W("elab", "elab_rules", "macro", "macro_rules", "syntax", "declare_syntax_cat", r"(?:builtin_)?d?simproc(?:_decl)?")),
-    ("a tactic or term that runs code", W("run_tac", "by_elab")),
+    ("a command that runs code", W("run_cmd", "run_elab", "run_meta", "initialize", "builtin_initialize"), re.compile(r"#eval")),
+    ("a command that defines syntax or what it does", W("elab", "elab_rules", "macro", "macro_rules", "syntax", "declare_syntax_cat", r"(?:builtin_)?d?simproc(?:_decl)?"), None),
+    ("a tactic or term that runs code", W("run_tac", "by_elab"), None),
     ("a name that reaches the system or the elaborator", W("IO", "EIO", "BaseIO", "unsafeIO", "unsafeBaseIO", "unsafe", "MetaM", "TacticM", "TermElabM", "CommandElabM", "CoreM", "MacroM", "SimpM", "DelabM",
-                                                           "CommandElab", "TermElab", "Lake", "runFrontend", "loadDynlib")),
+                                                           "CommandElab", "TermElab", "Lake", "runFrontend", "loadDynlib"), None),
 )
 # What a trial's library and its statements may not hold beside that: the commands that define notation. An answer
 # may keep them. The same lexical rule, on the raw text.
-DEFINES_NOTATION = (("a command that defines notation", W("notation", "infix", "infixl", "infixr", "prefix", "postfix", "binder_predicate")),)
+DEFINES_NOTATION = (("a command that defines notation", W("notation", "infix", "infixl", "infixr", "prefix", "postfix", "binder_predicate"), None),)
 # An attribute can install code, and a library can add such attributes faster than a list of bad
 # ones could follow. So an answer may use only the attributes named here, and every other is refused.
 ALLOWED_ATTRIBUTES = frozenset(("simp simps reducible irreducible semireducible instance ext norm_cast push_cast coe refl symm trans congr gcongr mono "
                                 "fun_prop continuity measurability inline noinline specialize nolint inherit_doc elab_as_elim induction_eliminator "
                                 "cases_eliminator match_pattern class to_additive").split())
-ATTRIBUTE_OPEN = re.compile(r"@\[|" + W("attribute") + r"\s*\[")
+ATTRIBUTE_WORD = W("attribute")
+ATTRIBUTE_AFTER = re.compile(r"\s*\[")   # what makes the word `attribute` open a list
 # What may stand between an attribute list's brackets. Lean allows a comment, a string or another
 # bracket there, and a `]` inside one of those would end the list early for a rule that looked for
 # the first `]`. So none of them may appear: the list must be readable to its end as plain words.
@@ -601,19 +612,29 @@ def make_challenge(goal, problem, kind, out, seconds=1500, cut=None, bundle=None
 
 def runs_code(text, rules=RUNS_CODE):
     """The first thing in a file that would run code while it builds, as (what it is, the text, its line), or None."""
-    found = []
-    for what, pattern in rules:
-        m = re.search(pattern, text)
+    found = []; waiting = list(rules)
+    opens = [(m.start(), m.end()) for m in re.finditer(r"@\[", text)]          # where an attribute list opens, and where its body begins
+    for what, words, pattern in rules:
+        m = pattern.search(text) if pattern else None
         if m: found.append((m.start(), what, m.group(0)))
-    for a in ATTRIBUTE_OPEN.finditer(text):
-        end = ATTRIBUTE_BODY.match(text, a.end()).end()
+    for run in RUN.finditer(text):
+        piece, at = run.group(0), run.start()
+        plain = PLAIN_NAME.fullmatch(piece) is not None and not (at and text[at - 1] == "\\")
+        for rule in tuple(waiting):
+            m = rule[1].fullmatch(piece) if plain else rule[1].search(piece)
+            if m: found.append((at + m.start(), rule[0], m.group(0))); waiting.remove(rule)
+        for m in (filter(None, [ATTRIBUTE_WORD.fullmatch(piece)]) if plain else ATTRIBUTE_WORD.finditer(piece)):
+            after = ATTRIBUTE_AFTER.match(text, at + m.end())           # the word, then `[`: so the word ends its run
+            if after: opens.append((at + m.start(), after.end()))
+    for start, body in sorted(opens):
+        end = ATTRIBUTE_BODY.match(text, body).end()
         if end >= len(text) or text[end] != "]":
-            found.append((a.start(), "an attribute list that cannot be read to its end as plain words", text[a.start():end + 1].split("\n")[0][:40])); continue
-        for entry in text[a.end():end].split(","):
+            found.append((start, "an attribute list that cannot be read to its end as plain words", text[start:end + 1].split("\n")[0][:40])); continue
+        for entry in text[body:end].split(","):
             words = entry.split()
             while words and words[0] in ("local", "scoped"): words = words[1:]
             if not words or words[0] not in ALLOWED_ATTRIBUTES:
-                found.append((a.start(), "an attribute that is not among those an answer may use", words[0] if words else "@[")); break
+                found.append((start, "an attribute that is not among those an answer may use", words[0] if words else "@[")); break
     if not found: return None
     at, what, piece = min(found)
     return what, piece, text.count("\n", 0, at) + 1
