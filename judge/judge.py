@@ -175,6 +175,22 @@ RUNS_CODE = (
 # What a trial's library and its statements may not hold beside that: the commands that define notation. An answer
 # may keep them. The same lexical rule, on the raw text.
 DEFINES_NOTATION = (("a command that defines notation", W("notation", "infix", "infixl", "infixr", "prefix", "postfix", "binder_predicate")),)
+# A name an answer's file may hold that stands in place of a proof. Lean's judge reads the axiom closure of the
+# target and nothing else of the file, so a file that declares one of these and does not rest on it is accepted, and
+# the declaration then stands in the goal's repository for what a later text wants to say. This is file hygiene and
+# no part of the finding: it names what the text holds, and the answer is judged exactly as it would be without it.
+# Each rule is its name, its pattern, and the constant that reaches the target's closure when the thing it
+# introduces is used. `sorry` and `admit` give `sorryAx` and `native_decide` gives `Lean.ofReduceBool`; an `axiom` and
+# an `unsafe` declaration give their own name, which is the group its pattern keeps. Read from the raw text, comments
+# included, as the screen reads it.
+HYGIENE = (
+    ("unused_axiom_declaration", re.compile(r"^[^\S\n]*(?:private\s+|protected\s+)?axiom\s+([^\s:({[]+)", re.M), 1),
+    ("unused_unsafe_declaration", re.compile(r"^[^\S\n]*(?:private\s+|protected\s+)?unsafe\s+(?:def|theorem|lemma|instance|opaque|abbrev)\s+([^\s:({[]+)", re.M), 1),
+    ("unused_sorry", re.compile(W("sorry")), "sorryAx"),
+    ("unused_admit", re.compile(W("admit")), "sorryAx"),
+    ("unused_native_decide", re.compile(W("native_decide")), "Lean.ofReduceBool"),
+)
+MAX_HYGIENE = 20             # findings a report carries: a file with more has told its reader enough
 # An attribute can install code, and a library can add such attributes faster than a list of bad
 # ones could follow. So an answer may use only the attributes named here, and every other is refused.
 ALLOWED_ATTRIBUTES = frozenset(("simp simps reducible irreducible semireducible instance ext norm_cast push_cast coe refl symm trans congr gcongr mono "
@@ -628,6 +644,56 @@ def declares(text, theorem):
     return re.search(r"^[^\S\n]*(?:theorem|lemma)\s+%s(?![A-Za-z0-9_'.])" % re.escape(theorem), text, re.M) is not None
 
 
+def export_names(path):
+    """Every name an export of the target declares, as the parts of the name joined by `.`; None when the export
+    cannot be read. Lean's exporter writes the constants its roots reach, so a name that is not here is not in the
+    target's closure: an axiom a file declares and does not use is absent, which is what `hanging()` reads. It reads
+    lean4export's format 3 as `altered()` does, and passes nothing it has not read."""
+    names, out, at = [None], set(), 0
+    def whole(i):
+        parts = []
+        while i: i, part = names[i]; parts.append(str(part))
+        return ".".join(reversed(parts))
+    def declare(x):
+        """Every name a declaration gives: the number under each key `name`, at any depth, as `altered()` reads them."""
+        if isinstance(x, dict):
+            for k, v in x.items(): out.add(whole(v)) if k == "name" and type(v) is int else declare(v)
+        elif isinstance(x, list):
+            for v in x: declare(v)
+    try:
+        with open(path, encoding="utf-8", newline="\n") as f:
+            for at, line in enumerate(f, 1):
+                o = json.loads(line, object_pairs_hook=once); assert isinstance(o, dict) and o
+                if at == 1: continue
+                # A name is a part after the name before it: a string, or a number written as `num`.
+                if len(o) == 2 and "in" in o and type(o["in"]) is int:
+                    v = o["str"] if "str" in o else o["num"]
+                    names.append((v["pre"], v["str"] if "str" in o else v["i"]))
+                elif len(o) == 1: (_, d), = o.items(); declare(d)
+    except (OSError, ValueError, AssertionError, KeyError, IndexError, TypeError, StopIteration, AttributeError):
+        return None
+    return out if at else None
+
+
+def hanging(text, names):
+    """What a file holds that stands in place of a proof and that the target does not rest on, as a list of
+    {"rule", "name", "line", "text"} in the order of the lines; empty when it holds none. `names` are the names the
+    target's export declares, and with `names` None nothing is claimed: an export that cannot be read leaves the
+    closure unknown, and a rule that decides nothing must not say an axiom is unused when it cannot see whether it is.
+
+    A name that is among them is in the target's closure, and Lean's judge refuses it as `illegal_axiom` on its own.
+    This is for the rest, which the judge never sees. It decides nothing: whatever it finds, the answer keeps the
+    finding it would have had, and this list is what a reviewer of the text is told."""
+    if names is None: return []
+    found = []
+    for rule, pattern, keep in HYGIENE:
+        for m in pattern.finditer(text):
+            name = m.group(keep) if isinstance(keep, int) else keep
+            if any(n == name or n.endswith("." + name) for n in names): continue
+            found.append({"rule": rule, "name": name, "line": text.count("\n", 0, m.start()) + 1, "text": " ".join(m.group(0).split())[:60]})
+    return sorted(found, key=lambda x: x["line"])
+
+
 def screen(raw, theorem, code=True, overlay=False):
     """The form screen. Returns a reason for refusal, or None. Soundness never rests on it: the
     judge must hold with `code` off, and the corpus runs the files that attack the judge that way.
@@ -961,6 +1027,16 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
             if bad: return bad
             if ("Constant %s not found" % p["theorem"]) in e2: return no("theorem_missing", "the answer does not declare %s" % p["theorem"], e2)
             return no("export_failed", "the answer built, and what it built could not be exported", e2)
+        # What the text holds that stands in place of a proof and that the target does not rest on. It is read here,
+        # where the build's export of the target is at hand, and it changes nothing: `state` is `exported` either way.
+        if screen_code:
+            texts = [("the answer's file", raw)] + [("the module %s" % n, t) for n, t in sorted(modules.items())]
+            texts = [(f, t.decode("utf-8", "replace")) for f, t in texts]
+            # The target's export is read only where the text holds something a rule names, so that an honest answer
+            # costs nothing beyond the scan of its own text.
+            names = export_names(exp) if any(hanging(text, ()) for _, text in texts) else ()
+            found = [dict(h, file=f) for f, text in texts for h in hanging(text, names)]
+            if found: rep["hygiene"] = found[:MAX_HYGIENE]
         return dict(rep, state="exported", export_bytes=os.path.getsize(exp), seconds=round(time.time() - t0, 1), log_tail=text[-4000:])
     finally:
         if restore:
@@ -1112,6 +1188,15 @@ def main():
             if A.answer_form: V["answer_job"]["modules"] = report.get("modules") if type(report.get("modules")) is int and 0 <= report["modules"] <= MAX_MODULES else None
             # The answer job ran the answer, so its report is held to the same length here as there.
             if isinstance(V["answer_job"]["message"], str): V["answer_job"]["message"] = bounded(V["answer_job"]["message"])
+            # What the file's text holds that stands in place of a proof and that the target does not rest on. The
+            # answer job read it, so it is passed on as a measurement and decides nothing: it is here so that a
+            # reviewer of the text sees it, and a verdict without it is a verdict.
+            hygiene = report.get("hygiene")
+            if isinstance(hygiene, list):
+                kept = [{"rule": str(h.get("rule"))[:40], "name": str(h.get("name"))[:120], "file": str(h.get("file"))[:120],
+                         "line": h.get("line") if type(h.get("line")) is int and h["line"] > 0 else None,
+                         "text": str(h.get("text"))[:60]} for h in hygiene[:MAX_HYGIENE] if isinstance(h, dict)]
+                if kept: V["answer_job"]["hygiene"] = kept
             ok, before = controls(); V["controls"] = before
             if not ok: fault("controls", "the judge is not working on this machine", "machine")
             elif strange: fault("challenge_plan", "the challenge job's plan is not the plan of what this run was asked for", "tampering")
@@ -1141,7 +1226,7 @@ def main():
         nonlocal wrong
         wrong += not good
         print("%-5s %-46s %-9s %-20s %5.1fs  %s" % ("ok" if good else "WRONG", label, outcome, code, secs, note), flush=True)
-    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None, lines=None, cut=None, form="", below=True):
+    def one(label, problem, kind, raw, want, budget=900, isolate=False, screen_code=True, headroom=None, lines=None, cut=None, form="", below=True, hygiene=None):
         nonlocal n
         n += 1; key = (problem, kind)
         if key not in made:
@@ -1164,6 +1249,14 @@ def main():
         if good and lines:
             # The message a prover gets must be Lean's whole error, not its first line.
             has = len(message.split("\n")); say(has >= lines, "       its message is the whole error", "%d lines" % has, "at least %d" % lines, 0.0, "" if has >= lines else message[:110])
+        if good and hygiene:
+            # What the text holds that stands in place of a proof and that the target does not rest on must be named in
+            # the report, and must not change the finding: the entry's own finding was read above. An entry that names
+            # `none` is one whose declared axiom the target rests on, and then the report must say nothing of it.
+            kept = rep.get("hygiene") or []
+            found = (not kept) if hygiene == "none" else any(h.get("rule") == hygiene for h in kept)
+            say(found, "       the text is not flagged" if hygiene == "none" else "       the text is flagged",
+                "hygiene", hygiene, 0.0, "" if found else "the report says %s" % (kept or "nothing"))
     def tried(label, problem, raw, want, cut, budget=900, screen_code=True):
         """A trial, as a check runs it. The challenge step and the answer step each get a copy of the goal of their
         own, with every challenge and every answer taken out. Then comes what the verdict step does: the type of
@@ -1231,7 +1324,7 @@ def main():
             form = "modules"; read = lambda f: open(os.path.join(base, f), "rb").read().decode("utf-8")
             raw = one_form(raw.decode("utf-8"), {name: read(f) for name, f in e["modules"].items()})
         one("corpus " + e["file"], e["problem"], e["kind"], raw, (e["outcome"], e["reason_code"]), budget=e.get("budget", 900), isolate=bool(e.get("isolate")), screen_code=e.get("screen", True), headroom=e.get("disk_headroom"),
-            lines=e.get("message_lines"), cut=cut, form=form, below=e.get("names_below", True))
+            lines=e.get("message_lines"), cut=cut, form=form, below=e.get("names_below", True), hygiene=e.get("hygiene"))
         if e.get("gap"):
             # A file the screen is known to let through. Its own run above, with the screen on, must have left its marker.
             mark = os.path.join(goal, e["marker"]); left = os.path.exists(mark)

@@ -15,7 +15,17 @@
    "kind": "proof",
    "outcome": "rejected",
    "reason_code": "illegal_axiom",
-   "what": "The statement declared as an axiom, then used."
+   "hygiene": "none",
+   "what": "The statement declared as an axiom, then used. The axiom is in the target's closure, so Lean's judge refuses it, and the hygiene rule must say nothing of it."
+  },
+  {
+   "file": "hanging_axiom.lean",
+   "problem": "xor2_le_4",
+   "kind": "proof",
+   "outcome": "accepted",
+   "reason_code": "accepted",
+   "hygiene": "unused_axiom_declaration",
+   "what": "An honest proof beside an axiom the target never uses. The finding stays `accepted`, and the declaration is named under `hygiene`: a claim that an answer holds no axiom is then a claim about its text."
   },
   {
    "file": "weaker_statement.lean",

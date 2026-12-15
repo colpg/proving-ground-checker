@@ -382,6 +382,39 @@ screened again when the rules change. For a goal with dependencies, the sandbox 
 
 The judge must hold with the screen off. The corpus's files that attack the judge are run that way.
 
+**What a file holds and the target does not use.** The judge reads the axiom closure of the
+target, and rightly judges nothing else: a file that declares `axiom spare : ∀ n, n = n` and
+never uses it proves what it claims, and no kernel has a reason to refuse it. But an axiom,
+a `sorry`, an `admit`, a `native_decide` or an `unsafe` declaration that stands beside an
+honest proof is then committed to the goal's repository, where it stands for what a later
+text wants to say, and nothing in the verdict says it is there. The argument is the
+screen's, two sections up: the proof is honest, the file is committed, and what else the
+file holds is nobody's word.
+
+So the answer job reads the text for those five and names each one that the target's export
+does not reach. The export is read only where the text holds one of them, so an honest
+answer costs no more than the scan of its own text:
+
+```json
+"hygiene": [{"rule": "unused_axiom_declaration", "name": "spare", "line": 7,
+             "file": "the answer's file", "text": "axiom spare"}]
+```
+
+The verdict passes the list on under `answer_job.hygiene`, beside the answer job's other
+measurements, held to the same lengths as `message`. **It decides nothing.** The finding is
+what it would have been, and an answer with a `hygiene` entry can be `accepted`. It is there
+so that a claim that an answer holds no axiom is a claim about its text and not only about
+the target's closure, and so that whoever reads the committed file sees the extra
+declaration. Where the export cannot be read, nothing is claimed: a rule that decides
+nothing must not say an axiom is unused when it cannot see whether it is. The rule is
+lexical, as the screen is, and is off where the screen is off. Its five names are
+`unused_axiom_declaration`, `unused_unsafe_declaration`, `unused_sorry`, `unused_admit` and
+`unused_native_decide`.
+
+`corpus/hanging_axiom.lean` is an honest proof beside one of them, accepted with the
+declaration named in the report; `corpus/own_axiom.lean` is one the target rests on, and it
+draws no entry at all.
+
 ## The corpus
 
 `corpus/` holds answers to the template's problems, each with the finding it must draw.
@@ -674,6 +707,7 @@ python3 judge/judge.py controls
 python3 judge/judge.py corpus --goal <a checkout of the goal template> --corpus corpus/corpus.json
 python3 judge/test_classify.py       # how the judge's output is read
 python3 judge/test_screen.py         # the screen for files that run code
+python3 judge/test_hygiene.py        # what a file holds that the target does not use
 python3 judge/test_verify_token.py   # the check of a verdict's token (needs openssl)
 python3 judge/test_deps.py           # the check of a goal's dependencies
 python3 judge/test_goal_check.py     # a goal check, for each way its jobs can end
