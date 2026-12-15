@@ -180,17 +180,28 @@ DEFINES_NOTATION = (("a command that defines notation", W("notation", "infix", "
 # the declaration then stands in the goal's repository for what a later text wants to say. This is file hygiene and
 # no part of the finding: it names what the text holds, and the answer is judged exactly as it would be without it.
 # Each rule is its name, its pattern, and the constant that reaches the target's closure when the thing it
-# introduces is used. `sorry` and `admit` give `sorryAx` and `native_decide` gives `Lean.ofReduceBool`; an `axiom` and
-# an `unsafe` declaration give their own name, which is the group its pattern keeps. Read from the raw text, comments
-# included, as the screen reads it.
+# introduces is used. `sorry` and `admit` give `sorryAx` and `native_decide` gives `Lean.ofReduceBool`; an `axiom`
+# gives its own name, which is the group its pattern keeps. Read from the raw text, comments included, as the screen
+# reads it. There are four: an `unsafe` declaration is not among them, because the screen refuses the word `unsafe`
+# everywhere in a file it reads (`RUNS_CODE`, "a name that reaches the system or the elaborator"), so a file that
+# holds one is rejected as `runs_code` before this rule could see it, and the rule is off where the screen is off.
 HYGIENE = (
     ("unused_axiom_declaration", re.compile(r"^[^\S\n]*(?:private\s+|protected\s+)?axiom\s+([^\s:({[]+)", re.M), 1),
-    ("unused_unsafe_declaration", re.compile(r"^[^\S\n]*(?:private\s+|protected\s+)?unsafe\s+(?:def|theorem|lemma|instance|opaque|abbrev)\s+([^\s:({[]+)", re.M), 1),
     ("unused_sorry", re.compile(W("sorry")), "sorryAx"),
     ("unused_admit", re.compile(W("admit")), "sorryAx"),
     ("unused_native_decide", re.compile(W("native_decide")), "Lean.ofReduceBool"),
 )
 MAX_HYGIENE = 20             # findings a report carries: a file with more has told its reader enough
+# The target's export is read again for this rule, and that read is the one cost it has. Measured on a synthetic
+# export of lean4export's shape, through `json.loads` as the rule reads it: 128 MiB took 16.8 s and 166 MiB of
+# memory, 300 MiB took 30.1 s and 352 MiB, so about 0.11 s and 1.2 MiB of peak memory for each MiB of export. Above
+# this ceiling the export is not read and the rule claims nothing: the largest export the checker has been seen to
+# read is 68 MB, and a read at the ceiling costs about 17 s of a budget in the hundreds of seconds.
+MAX_HYGIENE_EXPORT = 128 << 20
+# The blocks that give a declaration its full name. `namespace A.B` opens two parts, `end` closes the innermost
+# block whatever it is, and a `section` or a `mutual` block names nothing: a declaration inside one keeps the
+# namespace it was already in.
+BLOCK = re.compile(r"^[^\S\n]*(namespace|section|mutual|end)(?![A-Za-z0-9_'.])[ \t]*([A-Za-z0-9_'.]*)")
 # An attribute can install code, and a library can add such attributes faster than a list of bad
 # ones could follow. So an answer may use only the attributes named here, and every other is refused.
 ALLOWED_ATTRIBUTES = frozenset(("simp simps reducible irreducible semireducible instance ext norm_cast push_cast coe refl symm trans congr gcongr mono "
@@ -675,23 +686,97 @@ def export_names(path):
     return out if at else None
 
 
+def namespaces(text):
+    """The namespaces each line of a text stands in, as a list indexed by the line's number, or None when the text's
+    blocks cannot be placed: a bare `end` with nothing open, or an `end` that names a block other than the ones on top.
+    A declaration's full name is then the namespaces it stands in and its own name, and this rule names nothing for
+    that text, because a name it cannot place is a name it cannot say is unused. Read lexically, from the start of
+    each line, as the screen reads a file.
+
+    Lean opens one level for each part of a dotted name, so `namespace A.B` opens `A` then `B`, and an `end` with a
+    dotted name closes as many levels as it has parts: `end B` leaves `A` open, and `end A.B` closes both. A
+    `section` or a `mutual` block takes a level that names nothing and closes on a bare `end` or on its own name.
+    Levels left open at the end of the file are no error: Lean accepts `namespace A.B ... end B`."""
+    frames, per, bad = [], [], False
+    for line in text.split("\n"):
+        m = BLOCK.match(line)
+        if m:
+            kind, arg = m.group(1), m.group(2)
+            parts = tuple(arg.split(".")) if arg else ()
+            if kind == "namespace":
+                if not parts: bad = True; break
+                frames.extend(("namespace", p) for p in parts)
+            elif kind == "end":
+                if not frames or len(parts) > len(frames): bad = True; break
+                if not parts: frames.pop()
+                elif tuple(name for _, name in frames[-len(parts):]) == parts: del frames[-len(parts):]
+                elif frames[-1][1] == ".".join(parts): frames.pop()
+                else: bad = True; break
+            else: frames.append((kind, arg or None))
+        per.append(tuple(name for kind, name in frames if kind == "namespace"))
+    return None if bad else per
+
+
+def private_name(name):
+    """What declaration a private constant is named for, from Lean's mangling `_private.<module>.<index>.<name>`: the
+    parts after the module's path and its numeric index, which is the first part that is a number. None for a name that
+    is not a private one. So a private declaration of `A.spare` is `_private.Example.Probe.0.A.spare` and not
+    `_private.Proofs.xor2_le_4.0.B.spare`, which is another constant."""
+    if not name.startswith("_private."): return None
+    parts = name.split(".")[1:]
+    for i, part in enumerate(parts):
+        if part.isdigit(): return ".".join(parts[i + 1:]) or None
+    return None
+
+
 def hanging(text, names):
     """What a file holds that stands in place of a proof and that the target does not rest on, as a list of
     {"rule", "name", "line", "text"} in the order of the lines; empty when it holds none. `names` are the names the
     target's export declares, and with `names` None nothing is claimed: an export that cannot be read leaves the
     closure unknown, and a rule that decides nothing must not say an axiom is unused when it cannot see whether it is.
 
+    A declaration is looked for by its full name, the namespaces its line stands in and its own name, so that a
+    declaration of the same short name in another namespace cannot stand in for it. A `private` declaration is also
+    looked for under the name Lean gives it, `_private.<module>.<index>.<name>`, and taken as used when the closure
+    holds that mangling of its own full name and of no other. Where the text's blocks
+    cannot be placed its full name is unknown, and then it is not named: this rule errs toward silence, and a file it
+    cannot place is one Lean is likely to refuse before the rule is read at all.
+
     A name that is among them is in the target's closure, and Lean's judge refuses it as `illegal_axiom` on its own.
     This is for the rest, which the judge never sees. It decides nothing: whatever it finds, the answer keeps the
     finding it would have had, and this list is what a reviewer of the text is told."""
     if names is None: return []
-    found = []
+    per, found, privates = namespaces(text), [], None
     for rule, pattern, keep in HYGIENE:
         for m in pattern.finditer(text):
-            name = m.group(keep) if isinstance(keep, int) else keep
-            if any(n == name or n.endswith("." + name) for n in names): continue
-            found.append({"rule": rule, "name": name, "line": text.count("\n", 0, m.start()) + 1, "text": " ".join(m.group(0).split())[:60]})
+            line = text.count("\n", 0, m.start()) + 1
+            if isinstance(keep, int):
+                short = m.group(keep)
+                if per is None: continue
+                name = short[len("_root_."):] if short.startswith("_root_.") else ".".join(per[line - 1] + tuple(short.split(".")))
+                used = name in names
+                if not used and "private" in m.group(0).split():
+                    if privates is None: privates = set(map(private_name, (n for n in names if n.startswith("_private."))))
+                    used = name in privates
+            else: name, used = keep, keep in names
+            if used: continue
+            found.append({"rule": rule, "name": name, "line": line, "text": " ".join(m.group(0).split())[:60]})
     return sorted(found, key=lambda x: x["line"])
+
+
+def findings(texts, exp):
+    """What the rule names for an answer: [(file, text)] and the target's export. Nothing at all when it cannot read
+    what it needs, because a rule that decides nothing must not cost an answer its finding: an export over
+    MAX_HYGIENE_EXPORT is not read, and any failure of the read is nothing claimed. The export is read only where a
+    text holds something a rule names, so an answer that holds none of it costs no more than the scan of its text."""
+    try:
+        if not any(hanging(text, ()) for _, text in texts): return []
+        if os.path.getsize(exp) > MAX_HYGIENE_EXPORT: return []
+        names = export_names(exp)
+        if names is None: return []
+        return [dict(h, file=f) for f, text in texts for h in hanging(text, names)][:MAX_HYGIENE]
+    except Exception:
+        return []
 
 
 def screen(raw, theorem, code=True, overlay=False):
@@ -1031,12 +1116,8 @@ def build_answer(goal, problem, kind, raw, budget, out, restore=False, screen_co
         # where the build's export of the target is at hand, and it changes nothing: `state` is `exported` either way.
         if screen_code:
             texts = [("the answer's file", raw)] + [("the module %s" % n, t) for n, t in sorted(modules.items())]
-            texts = [(f, t.decode("utf-8", "replace")) for f, t in texts]
-            # The target's export is read only where the text holds something a rule names, so that an honest answer
-            # costs nothing beyond the scan of its own text.
-            names = export_names(exp) if any(hanging(text, ()) for _, text in texts) else ()
-            found = [dict(h, file=f) for f, text in texts for h in hanging(text, names)]
-            if found: rep["hygiene"] = found[:MAX_HYGIENE]
+            found = findings([(f, t.decode("utf-8", "replace")) for f, t in texts], exp)
+            if found: rep["hygiene"] = found
         return dict(rep, state="exported", export_bytes=os.path.getsize(exp), seconds=round(time.time() - t0, 1), log_tail=text[-4000:])
     finally:
         if restore:

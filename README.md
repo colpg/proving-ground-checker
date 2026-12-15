@@ -336,6 +336,10 @@ looking. The two Lean runs and nanoda have no entry: nobody has seen what they p
   starts to the line that says what it found. The output is read once a second while the judge
   runs, so the times are good to about a second, and they are `null` when the output of a longer
   run arrived in one piece.
+- `answer_job.hygiene`: what a file holds and the target does not use, below. It is written only
+  when the answer's text names one of the rule's four. The field does not affect this judge's
+  outcome; downstream compatibility is unverified, because this repository holds no schema of a
+  verdict's reader.
 
 ## An answer is code
 
@@ -385,31 +389,62 @@ The judge must hold with the screen off. The corpus's files that attack the judg
 **What a file holds and the target does not use.** The judge reads the axiom closure of the
 target, and rightly judges nothing else: a file that declares `axiom spare : ∀ n, n = n` and
 never uses it proves what it claims, and no kernel has a reason to refuse it. But an axiom,
-a `sorry`, an `admit`, a `native_decide` or an `unsafe` declaration that stands beside an
-honest proof is then committed to the goal's repository, where it stands for what a later
-text wants to say, and nothing in the verdict says it is there. The argument is the
-screen's, two sections up: the proof is honest, the file is committed, and what else the
-file holds is nobody's word.
+a `sorry`, an `admit` or a `native_decide` that stands beside an honest proof is then
+committed to the goal's repository, where it stands for what a later text wants to say, and
+nothing in the verdict says it is there. The argument is the screen's, two sections up: the
+proof is honest, the file is committed, and what else the file holds is nobody's word.
 
-So the answer job reads the text for those five and names each one that the target's export
-does not reach. The export is read only where the text holds one of them, so an honest
-answer costs no more than the scan of its own text:
+So the answer job reads the text for those four and names each one that the target's export
+does not reach:
 
 ```json
 "hygiene": [{"rule": "unused_axiom_declaration", "name": "spare", "line": 7,
              "file": "the answer's file", "text": "axiom spare"}]
 ```
 
+A declaration is named by its full name: the namespaces its line stands in, and its own name.
+So a `spare` declared inside `namespace A` is `A.spare`, and a constant of the same short name
+in another namespace is another constant — `B.spare` in the closure does not stand for it, and
+the rule says so. Where the text's blocks cannot be placed (a bare `end` with nothing open, an
+`end` that names a level other than the ones on top), the full name is unknown and nothing is
+named: that is the side to err on, since the rule decides nothing and a name it cannot place is
+better left out of the report than named wrongly.
+
+The forms read are `namespace A`, `namespace A.B` with either `end B` or `end A.B`, namespaces
+nested one in another, and `section` and `mutual` blocks, which take a level that gives a
+declaration no name. Lean opens one level for each part of a dotted name and an `end` closes one
+level for each part of its own, so `end B` leaves `A` open; a level left open at the end of the
+file is no error, and the declarations under it keep their name.
+
+A `private` declaration is not exported under its own name: Lean mangles it to
+`_private.<module>.<index>.<name>`, and the module is not in the text. So a private declaration
+counts as used when the closure holds a name below `_private.` that ends in its own full name,
+and as unused otherwise. That is the one place the rule matches on an ending rather than on the
+whole name, and it errs toward silence.
+
 The verdict passes the list on under `answer_job.hygiene`, beside the answer job's other
-measurements, held to the same lengths as `message`. **It decides nothing.** The finding is
-what it would have been, and an answer with a `hygiene` entry can be `accepted`. It is there
-so that a claim that an answer holds no axiom is a claim about its text and not only about
-the target's closure, and so that whoever reads the committed file sees the extra
-declaration. Where the export cannot be read, nothing is claimed: a rule that decides
-nothing must not say an axiom is unused when it cannot see whether it is. The rule is
-lexical, as the screen is, and is off where the screen is off. Its five names are
-`unused_axiom_declaration`, `unused_unsafe_declaration`, `unused_sorry`, `unused_admit` and
-`unused_native_decide`.
+measurements, and each field is cut to a length of its own: `rule` to 40 characters, `name` and
+`file` to 120, `text` to 60, and the list to its first 20 findings, because a file with more has
+told the reader enough. **It decides nothing.** The finding is what it would have been, and an
+answer with a `hygiene` entry can be `accepted`. It is there so that a claim that an answer holds
+no axiom is a claim about its text and not only about the target's closure, and so that whoever
+reads the committed file sees the extra declaration. The field does not affect this judge's
+outcome; downstream compatibility is unverified, because this repository holds no schema of a
+verdict's reader. The rule is lexical, as the screen is, and is off where the screen is off. Its
+four names are `unused_axiom_declaration`, `unused_sorry`, `unused_admit` and
+`unused_native_decide`. An `unsafe` declaration has no rule of its own, because the screen
+refuses the word `unsafe` everywhere in a file it reads: a file that holds one is `runs_code`
+before this rule could see it, so a rule for it could never fire.
+
+**What the rule costs.** An answer whose text names none of the four costs no more than the
+scan of its own text: the target's export is opened only where a text holds one of them, and
+then read line by line through the reader `altered()` uses. That read is bounded. Above
+`MAX_HYGIENE_EXPORT`, 128 MiB, the export is not read and nothing is claimed; a read that
+fails is nothing claimed as well, because a rule that decides nothing must not cost an answer
+its finding. Measured on a synthetic export of the exporter's shape: 128 MiB took 16.8 s and
+166 MiB of memory, 300 MiB took 30.1 s and 352 MiB, and the text scan beside them took 0.5 ms.
+The ceiling is set where that cost stays a small part of an answer's budget, and above the
+largest export a check has been seen to read, 68 MB.
 
 `corpus/hanging_axiom.lean` is an honest proof beside one of them, accepted with the
 declaration named in the report; `corpus/own_axiom.lean` is one the target rests on, and it
