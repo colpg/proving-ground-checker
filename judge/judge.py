@@ -686,9 +686,48 @@ def export_names(path):
     return out if at else None
 
 
+def code_only(text):
+    """The text with its comments and its string and character literals blanked to spaces, its line breaks kept, so
+    that a reader of what a file's blocks are sees only what Lean reads as commands. None when a block comment is left
+    open, since then the rest of the text is inside it and its blocks cannot be read.
+
+    The rule's own scan of the text is not this: it reads the raw text, comments included, because a word in a comment
+    is still a word a reader of the file sees. This is for a reader of structure, where a `namespace` written inside a
+    comment or a string is not a namespace and would put a declaration under a name Lean never gave it."""
+    out, i, n = [], 0, len(text)
+    blank = lambda piece: "".join("\n" if c == "\n" else " " for c in piece)
+    while i < n:
+        if text.startswith("--", i):
+            j = text.find("\n", i); j = n if j < 0 else j
+            out.append(blank(text[i:j])); i = j
+        elif text.startswith("/-", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/-", j): depth, j = depth + 1, j + 2
+                elif text.startswith("-/", j): depth, j = depth - 1, j + 2
+                else: j += 1
+            if depth: return None
+            out.append(blank(text[i:j])); i = j
+        elif text[i] == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            if j >= n: return None
+            out.append(blank(text[i:j + 1])); i = j + 1
+        elif text[i] == "'" and i + 2 < n and (text[i + 2] == "'" or text.startswith("\\", i + 1)):
+            j = i + 1
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            out.append(blank(text[i:j + 1])); i = j + 1
+        else:
+            out.append(text[i]); i += 1
+    return "".join(out)
+
+
 def namespaces(text):
     """The namespaces each line of a text stands in, as a list indexed by the line's number, or None when the text's
     blocks cannot be placed: a bare `end` with nothing open, or an `end` that names a block other than the ones on top.
+    Comments and literals are read as Lean reads them: a `namespace` inside one is no namespace (`code_only`).
     A declaration's full name is then the namespaces it stands in and its own name, and this rule names nothing for
     that text, because a name it cannot place is a name it cannot say is unused. Read lexically, from the start of
     each line, as the screen reads a file.
@@ -697,6 +736,8 @@ def namespaces(text):
     dotted name closes as many levels as it has parts: `end B` leaves `A` open, and `end A.B` closes both. A
     `section` or a `mutual` block takes a level that names nothing and closes on a bare `end` or on its own name.
     Levels left open at the end of the file are no error: Lean accepts `namespace A.B ... end B`."""
+    text = code_only(text)
+    if text is None: return None
     frames, per, bad = [], [], False
     for line in text.split("\n"):
         m = BLOCK.match(line)

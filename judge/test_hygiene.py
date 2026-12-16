@@ -103,6 +103,20 @@ CASES = [
     ("namespace A\nprivate axiom hidden : True\nend A\n", {"A.other"}, ["unused_axiom_declaration"]),
     ("private axiom hidden : True\n", {"_private.Example.Probe.0.hidden"}, []),
     ("private axiom hidden : True\n", {"A.hidden"}, ["unused_axiom_declaration"]),
+    # A `namespace`, a `section` or an `end` inside a comment or a string is not one: Lean reads it as text, so the
+    # rule must not put a declaration under a name Lean never gave it. The rule's own scan still reads comments, since
+    # a word in a comment is a word a reader of the file sees, but the reader of what the blocks are reads what Lean
+    # reads as a command. These cases all reported `Foo.spare` before the reader skipped comments.
+    ("/-\nnamespace Foo\n-/\naxiom spare : True\n", {"spare"}, []),
+    ("/--\nnamespace Foo\n-/\naxiom spare : True\n", {"spare"}, []),
+    ("/- a /- b\nnamespace Foo\n-/ -/\naxiom spare : True\n", {"spare"}, []),
+    ('def s : String := "\nnamespace Foo"\naxiom spare : True\n', {"spare"}, []),
+    ("def c : Char := '\"'\naxiom spare : True\n", {"spare"}, []),
+    ("/-\nnamespace Foo\n-/\naxiom spare : True\n", {"Foo.target"}, ["unused_axiom_declaration"]),
+    # a comment cannot close a namespace either
+    ("namespace A\naxiom spare : True\n/-\nend A\n-/\naxiom other : True\n", {"A.other"}, ["unused_axiom_declaration"]),
+    # a block comment left open puts the rest of the file inside it, and then the blocks cannot be read at all
+    ("/- nothing closes\nnamespace A\naxiom spare : True\n", {"Bounty.target"}, []),
     # a public name that merely ends in the same part is not the private one
     ("namespace A\nprivate axiom hidden : True\nend A\n", {"B.A.hidden"}, ["unused_axiom_declaration"]),
     # and the mangling of another declaration's private name is not this one either: the module is not in the text, so

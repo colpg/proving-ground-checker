@@ -414,7 +414,9 @@ The forms read are `namespace A`, `namespace A.B` with either `end B` or `end A.
 nested one in another, and `section` and `mutual` blocks, which take a level that gives a
 declaration no name. Lean opens one level for each part of a dotted name and an `end` closes one
 level for each part of its own, so `end B` leaves `A` open; a level left open at the end of the
-file is no error, and the declarations under it keep their name.
+file is no error, and the declarations under it keep their name. The reader of blocks reads what Lean reads as a
+command: a `namespace` or an `end` written inside a comment or a string literal is not one, though the rule's own scan
+of the text is the raw text, comments included, as the screen's is.
 
 A `private` declaration is not exported under its own name: Lean mangles it to
 `_private.<module>.<index>.<name>`, and the module is not in the text. So a private declaration
