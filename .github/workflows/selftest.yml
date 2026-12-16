@@ -115,6 +115,8 @@ jobs:
         run: python3 judge/test_classify.py
       - name: The screen for files that run code
         run: python3 judge/test_screen.py
+      - name: The rule that names what a file holds and the target does not use
+        run: python3 judge/test_hygiene.py
       - name: The check of the token that vouches for a verdict
         run: python3 judge/test_verify_token.py
       - name: The check of a goal's dependencies
