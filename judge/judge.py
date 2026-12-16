@@ -714,7 +714,8 @@ def code_only(text):
                 j += 2 if text[j] == "\\" else 1
             if j >= n: return None
             out.append(blank(text[i:j + 1])); i = j + 1
-        elif text[i] == "'" and i + 2 < n and (text[i + 2] == "'" or text.startswith("\\", i + 1)):
+        elif (text[i] == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_'!?"))
+              and i + 2 < n and (text[i + 2] == "'" or text.startswith("\\", i + 1))):
             j = i + 1
             while j < n and text[j] != "'":
                 j += 2 if text[j] == "\\" else 1

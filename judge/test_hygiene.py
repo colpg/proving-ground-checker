@@ -72,6 +72,9 @@ CASES = [
     ("namespace Bounty\naxiom spare : True\nend Bounty\n", {"Bounty.target", "Bounty.spare"}, []),
     ("axiom spare : True\n", {"spare"}, []),
     ("namespace A\naxiom spare : True\nend A\n", {"B.spare"}, ["unused_axiom_declaration"]),
+    # Lean allows a prime inside an identifier: `x'y'` is one name, not a name and a character literal, so a
+    # declaration under it must still be named in full.
+    ("namespace x'y'\naxiom spare : True\nend x'y'\n", {"x'y'.spare"}, []),
     ("axiom spare : True\n", {"Foo.spare"}, ["unused_axiom_declaration"]),
     ("namespace A\naxiom spare : True\nend A\n", {"A.spare"}, []),
     ("namespace A.B\naxiom spare : True\nend A.B\n", {"A.B.spare"}, []),
